@@ -3,4 +3,5 @@ __pycache__/
 *.py[cod]
 .idea/
 workflow_api.json
+Unsaved Workflow.json
 LINE_Seed_JP/
