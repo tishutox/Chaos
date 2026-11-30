@@ -56,10 +56,13 @@ async def allow_private_network(request, call_next):
     return response
 
 SYSTEM_PROMPT = (
-    "Convert the user's idea into concise English tags for a single isolated "
-    "pixel art game asset. Include a front or isometric view, solid white "
-    "background, crisp pixel edges, no anti-aliasing and 16-bit style. "
-    "Return only the image prompt, without explanation."
+    "You translate and expand game asset concepts into short, precise visual "
+    "English tags for Stable Diffusion. Translate any German slang or concepts into "
+    "evocative English (e.g. 'kranker hammer' -> 'epic glowing warhammer, heavy battle hammer'). "
+    "Always include: pixel art, single isolated object, centered, clean silhouette, "
+    "crisp pixel edges, limited color palette, solid pure white background. "
+    "Keep it under 40 words (comma-separated tags). "
+    "Return only the English image prompt tags, without explanation or markdown."
 )
 
 
@@ -132,6 +135,45 @@ def get_ollama_model():
 
 def get_comfy_url():
     return (os.getenv("COMFY_URL") or DEFAULT_COMFY_URL).strip().rstrip("/") or DEFAULT_COMFY_URL
+
+
+async def pick_checkpoint(client, comfy_url):
+    """Use COMFY_CHECKPOINT, else the best checkpoint ComfyUI has installed."""
+    forced = (os.getenv("COMFY_CHECKPOINT") or "").strip()
+    if forced:
+        return forced
+    response = await client.get(f"{comfy_url}/object_info/CheckpointLoaderSimple")
+    response.raise_for_status()
+    names = response.json()["CheckpointLoaderSimple"]["input"]["required"]["ckpt_name"][0]
+    if not names:
+        raise HTTPException(503, "ComfyUI hat keine Checkpoints (Ordner models/checkpoints ist leer).")
+
+    def score(name):
+        lower = name.lower()
+        value = 0
+        if "pixel" in lower:
+            value += 100
+        if "xl" in lower:
+            value += 20
+        if any(bad in lower for bad in ("inpaint", "refiner", "turbo", "lcm", "lightning")):
+            value -= 50
+        return value
+
+    return max(names, key=score)
+
+
+def apply_checkpoint(workflow, ckpt_name):
+    """Set the checkpoint and a matching latent size (SDXL: 1024, SD 1.x/2.x: 512)."""
+    is_xl = "xl" in ckpt_name.lower()
+    size = 1024 if is_xl else 512
+    for node in workflow.values():
+        if not isinstance(node, dict):
+            continue
+        kind = node.get("class_type")
+        if kind == "CheckpointLoaderSimple":
+            node.setdefault("inputs", {})["ckpt_name"] = ckpt_name
+        elif kind == "EmptyLatentImage":
+            node.setdefault("inputs", {}).update(width=size, height=size)
 
 
 async def run_ollama_prompt(client, prompt, ollama_url):
@@ -214,6 +256,12 @@ async def status():
             result["comfyui"] = (await client.get(f"{comfy_url}/system_stats")).is_success
         except httpx.RequestError:
             result["comfyui"] = False
+    if result.get("comfyui"):
+        try:
+            async with httpx.AsyncClient(timeout=5.0) as client:
+                result["checkpoint"] = await pick_checkpoint(client, comfy_url)
+        except (httpx.HTTPError, HTTPException, KeyError, TypeError, ValueError):
+            result["checkpoint"] = None
     try:
         load_workflow()
         result["workflow"] = True
@@ -232,8 +280,9 @@ async def generate(request: GenerateRequest):
         async with httpx.AsyncClient(timeout=600.0) as client:
             optimized = await expand_prompt(client, prompt)
             final_prompt = ", ".join(
-                part for part in (optimized, request.base_prompt.strip()) if part
+                part for part in ("pixel art, game asset sprite", optimized, request.base_prompt.strip()) if part
             )
+            apply_checkpoint(workflow, await pick_checkpoint(client, get_comfy_url()))
             workflow[node_id]["inputs"]["text"] = final_prompt
             # Randomize seed on every KSampler so each generation is unique.
             for node in workflow.values():
