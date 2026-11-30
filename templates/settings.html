@@ -33,18 +33,18 @@
 
       <form id="settings-form">
         <section class="settings-card" aria-labelledby="connection-title">
-          <div class="section-heading"><span class="section-number">01</span><div><h2 id="connection-title">API &amp; Backend</h2><p>Verbinde deinen Workspace mit der KI-Pipeline.</p></div></div>
+          <div class="section-heading"><span class="section-number">01</span><div><h2 id="connection-title">Backend-Verbindung</h2><p>Verbinde deinen Workspace mit der lokalen KI-Pipeline (Ollama + ComfyUI).</p></div></div>
           <div class="fields">
             <label for="backend-url">Backend-URL <span>Adresse des Pipeline-Servers</span></label>
             <input id="backend-url" name="backendUrl" type="url" placeholder="http://localhost:8000" autocomplete="url">
-            <label for="api-key">API-Key <span>Optionaler Schlüssel für externe Dienste</span></label>
-            <input id="api-key" name="apiKey" type="password" autocomplete="off" placeholder="API-Key eingeben">
-            <p class="field-note">Der Schlüssel wird unverschlüsselt im lokalen Browser-Speicher abgelegt und nicht im Backup gespeichert. Nur auf vertrauenswürdigen Geräten verwenden.</p>
+            <label for="api-key">API-Key <span>Platzhalter – wird für die lokale Pipeline nicht verwendet</span></label>
+            <input id="api-key" name="apiKey" type="password" autocomplete="off" placeholder="Nicht benötigt">
+            <p class="field-note">Dieses Feld ist ein Platzhalter für zukünftige Erweiterungen. Der Wert wird unverschlüsselt im lokalen Browser-Speicher abgelegt und nicht im Backup gespeichert.</p>
             <div class="connection-actions">
               <button class="secondary-button" id="test-connection" type="button">Verbindung testen</button>
               <span class="connection-status" id="connection-status" role="status" aria-live="polite">Nicht getestet</span>
             </div>
-            <p class="field-note">Leer verwendet http://localhost:8000. Der Verbindungstest prüft nur das Backend, nicht Ollama oder ComfyUI. Der API-Key wird für die lokale Pipeline nicht verwendet.</p>
+            <p class="field-note">Leer verwendet http://localhost:8000. Der Verbindungstest prüft nur das Backend, nicht Ollama oder ComfyUI.</p>
           </div>
         </section>
 

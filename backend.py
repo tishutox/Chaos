@@ -1,13 +1,11 @@
-"""2D asset pipeline: prompt expansion (Gemini or Ollama) and image generation (Cloudflare, Pollinations, or ComfyUI)."""
+"""Local 2D asset pipeline: Ollama (gemma3:4b) prompt expansion and local ComfyUI workflow generation."""
 
 import asyncio
-import base64
 import io
 import json
 import os
 import time
 from pathlib import Path
-from urllib.parse import quote
 
 import httpx
 from fastapi import FastAPI, HTTPException
@@ -18,17 +16,24 @@ from pydantic import BaseModel, Field
 
 RENDER_ORIGIN = "https://chaos-pt2r.onrender.com"
 
-COMFY_CLOUD_BASE_URL = os.getenv("COMFY_CLOUD_BASE_URL", "https://cloud.comfy.org").rstrip("/")
-COMFY_API_KEY = os.getenv("COMFY_API_KEY", "").strip()
-IMAGE_API = os.getenv("IMAGE_API", "").strip().lower()
-POLLINATIONS_IMAGE_URL = "https://image.pollinations.ai/prompt/{prompt}"
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.1-flash-lite")
-GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-CLOUDFLARE_API_TOKEN = os.getenv("CLOUDFLARE_API_TOKEN", "").strip()
-CLOUDFLARE_ACCOUNT_ID = os.getenv("CLOUDFLARE_ACCOUNT_ID", "").strip()
-CLOUDFLARE_MODEL = os.getenv("CLOUDFLARE_MODEL", "@cf/black-forest-labs/flux-1-schnell")
-CLOUDFLARE_AI_URL = "https://api.cloudflare.com/client/v4/accounts/{account}/ai/run/{model}"
+DEFAULT_OLLAMA_URL = "http://127.0.0.1:11434"
+DEFAULT_OLLAMA_MODEL = "gemma3:4b"
+DEFAULT_COMFY_URL = "http://127.0.0.1:8188"
+
+
+def _bypass_local_proxy():
+    """Ensure loopback hosts bypass any configured HTTP(S) proxy."""
+    local_hosts = ("127.0.0.1", "localhost", "::1")
+    for key in ("NO_PROXY", "no_proxy"):
+        existing = [item.strip() for item in os.environ.get(key, "").split(",") if item.strip()]
+        existing_lower = {item.lower() for item in existing}
+        if "*" in existing_lower:
+            continue
+        merged = existing + [host for host in local_hosts if host not in existing_lower]
+        os.environ[key] = ",".join(merged)
+
+
+_bypass_local_proxy()
 
 app = FastAPI(title="Asset Generator Pipeline")
 app.add_middleware(
@@ -56,11 +61,6 @@ SYSTEM_PROMPT = (
     "Return only the image prompt, without explanation."
 )
 
-STYLE_TAGS = (
-    "pixel art, 16-bit retro game sprite, crisp hard-edged pixels, flat shading, "
-    "clean dark outlines, solid white background, centered, front view, no anti-aliasing"
-)
-
 
 class GenerateRequest(BaseModel):
     prompt: str = Field(min_length=1, max_length=2000)
@@ -68,15 +68,15 @@ class GenerateRequest(BaseModel):
 
 
 def load_workflow():
-    path = Path(os.getenv("COMFY_WORKFLOW", "workflow_api.json"))
+    path = Path((os.getenv("COMFY_WORKFLOW") or "workflow_api.json").strip() or "workflow_api.json")
     try:
         workflow = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         raise HTTPException(503, f"workflow_api.json fehlt oder ist ungültig ({path}): {exc}") from exc
     if not isinstance(workflow, dict):
         raise HTTPException(503, "Der Workflow muss im ComfyUI-API-Format vorliegen.")
-    node_id = os.getenv("COMFY_PROMPT_NODE_ID") or detect_prompt_node(workflow)
-    output_id = os.getenv("COMFY_OUTPUT_NODE_ID") or detect_output_node(workflow)
+    node_id = (os.getenv("COMFY_PROMPT_NODE_ID") or "").strip() or detect_prompt_node(workflow)
+    output_id = (os.getenv("COMFY_OUTPUT_NODE_ID") or "").strip() or detect_output_node(workflow)
     if not node_id or not output_id:
         raise HTTPException(503, "Prompt- oder Ausgabe-Node nicht gefunden. Workflow prüfen oder COMFY_PROMPT_NODE_ID/COMFY_OUTPUT_NODE_ID setzen.")
     node = workflow.get(node_id)
@@ -103,18 +103,6 @@ def ensure_transparent_png(data):
     return output.getvalue()
 
 
-def pixelate_png(data, scale=8):
-    """Downscale then upscale with nearest-neighbor to produce crisp pixel edges."""
-    with Image.open(io.BytesIO(data)) as source:
-        image = source.convert("RGBA")
-        width, height = image.size
-        small = image.resize((max(1, width // scale), max(1, height // scale)), Image.NEAREST)
-        pixelated = small.resize((width, height), Image.NEAREST)
-    output = io.BytesIO()
-    pixelated.save(output, "PNG")
-    return output.getvalue()
-
-
 def detect_output_node(workflow):
     return next((key for key, node in workflow.items()
                  if isinstance(node, dict) and node.get("class_type") == "SaveImage"), None)
@@ -133,11 +121,23 @@ def detect_prompt_node(workflow):
                  if isinstance(node, dict) and node.get("class_type") == "CLIPTextEncode"), None)
 
 
+def get_ollama_url():
+    return (os.getenv("OLLAMA_URL") or DEFAULT_OLLAMA_URL).strip().rstrip("/") or DEFAULT_OLLAMA_URL
+
+
+def get_ollama_model():
+    return (os.getenv("OLLAMA_MODEL") or DEFAULT_OLLAMA_MODEL).strip() or DEFAULT_OLLAMA_MODEL
+
+
+def get_comfy_url():
+    return (os.getenv("COMFY_URL") or DEFAULT_COMFY_URL).strip().rstrip("/") or DEFAULT_COMFY_URL
+
+
 async def run_ollama_prompt(client, prompt, ollama_url):
     answer = await client.post(
         f"{ollama_url}/api/chat",
         json={
-            "model": os.getenv("OLLAMA_MODEL", "llama3.2"),
+            "model": get_ollama_model(),
             "stream": False,
             "messages": [
                 {"role": "system", "content": SYSTEM_PROMPT},
@@ -152,52 +152,9 @@ async def run_ollama_prompt(client, prompt, ollama_url):
     return text
 
 
-async def run_gemini_prompt(client, prompt):
-    payload = {
-        "systemInstruction": {"parts": [{"text": SYSTEM_PROMPT}]},
-        "contents": [{"parts": [{"text": prompt}]}],
-    }
-    for attempt in range(3):
-        result = await client.post(
-            GEMINI_URL.format(model=GEMINI_MODEL),
-            headers={"x-goog-api-key": GEMINI_API_KEY},
-            json=payload,
-        )
-        if result.status_code == 503 and attempt < 2:
-            await asyncio.sleep(2)
-            continue
-        result.raise_for_status()
-        break
-    parts = result.json().get("candidates", [{}])[0].get("content", {}).get("parts", [])
-    text = " ".join(part.get("text", "").strip() for part in parts if part.get("text")).strip()
-    if not text:
-        raise HTTPException(502, "Gemini hat keinen Prompt zurückgegeben.")
-    return text
-
-
 async def expand_prompt(client, prompt):
-    """Expand the idea via Gemini (cloud); fall back to style tags or local Ollama."""
-    if GEMINI_API_KEY:
-        try:
-            return await run_gemini_prompt(client, prompt)
-        except (httpx.HTTPStatusError, httpx.RequestError):
-            return f"{prompt}, {STYLE_TAGS}"
-    ollama_url = os.getenv("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
-    return await run_ollama_prompt(client, prompt, ollama_url)
-
-
-async def run_cloudflare_image(client, prompt):
-    """Generate an image via Cloudflare Workers AI (FLUX/SDXL) and return the raw bytes."""
-    result = await client.post(
-        CLOUDFLARE_AI_URL.format(account=CLOUDFLARE_ACCOUNT_ID, model=CLOUDFLARE_MODEL),
-        headers={"Authorization": f"Bearer {CLOUDFLARE_API_TOKEN}"},
-        json={"prompt": prompt},
-    )
-    result.raise_for_status()
-    image_b64 = (result.json().get("result") or {}).get("image")
-    if not image_b64:
-        raise HTTPException(502, "Cloudflare hat kein Bild zurückgegeben.")
-    return base64.b64decode(image_b64)
+    """Expand the idea via local Ollama."""
+    return await run_ollama_prompt(client, prompt, get_ollama_url())
 
 
 async def run_local_comfy(client, workflow, comfy_url, output_id):
@@ -235,46 +192,6 @@ async def run_local_comfy(client, workflow, comfy_url, output_id):
     raise HTTPException(504, "Zeitüberschreitung beim Warten auf ComfyUI.")
 
 
-async def run_cloud_comfy(client, workflow, cloud_base, api_key):
-    """Submit the workflow to Comfy Cloud and return the raw PNG bytes."""
-    headers = {"Authorization": f"Bearer {api_key}"}
-    submitted = await client.post(f"{cloud_base}/api/v2/jobs", headers=headers, json={"workflow": workflow})
-    submitted.raise_for_status()
-    job_id = submitted.json().get("id")
-    if not isinstance(job_id, str) or not job_id:
-        raise HTTPException(502, "Comfy Cloud hat keine Job-ID zurückgegeben.")
-    deadline = time.monotonic() + 600
-    while time.monotonic() < deadline:
-        job = await client.get(f"{cloud_base}/api/v2/jobs/{job_id}", headers=headers)
-        job.raise_for_status()
-        data = job.json()
-        status = data.get("status")
-        if status in ("failed", "canceled", "expired"):
-            detail = (data.get("error") or {}).get("message") or status
-            raise HTTPException(502, f"Comfy Cloud-Job fehlgeschlagen: {detail}")
-        if status == "succeeded":
-            outputs = data.get("outputs") or []
-            image = next((o for o in outputs if o.get("type") == "image"), None)
-            if not image:
-                raise HTTPException(502, "Comfy Cloud hat kein Bild erzeugt.")
-            result = await client.get(image["url"])
-            result.raise_for_status()
-            return result.content
-        await asyncio.sleep(2)
-    raise HTTPException(504, "Zeitüberschreitung beim Warten auf Comfy Cloud.")
-
-
-async def run_pollinations(client, prompt, width=512, height=512):
-    """Generate an image via the free Pollinations.ai API and return the raw bytes."""
-    url = POLLINATIONS_IMAGE_URL.format(prompt=quote(prompt))
-    result = await client.get(
-        url,
-        params={"width": width, "height": height, "model": "flux", "nologo": "true"},
-    )
-    result.raise_for_status()
-    return result.content
-
-
 @app.get("/health")
 async def health():
     return {"status": "ok"}
@@ -282,48 +199,25 @@ async def health():
 
 @app.get("/status")
 async def status():
-    """Report which of the services are reachable (Cloudflare, Pollinations, or ComfyUI)."""
-    if IMAGE_API == "cloudflare":
-        mode = "cloudflare"
-    elif IMAGE_API == "pollinations":
-        mode = "pollinations"
-    elif COMFY_API_KEY:
-        mode = "comfy_cloud"
-    else:
-        mode = "local"
-    result = {"backend": True, "image_api": mode, "llm_api": "gemini" if GEMINI_API_KEY else "ollama"}
+    """Report which of the local services and workflow are reachable."""
+    result = {"backend": True, "image_api": "local", "llm_api": "ollama"}
     async with httpx.AsyncClient(timeout=5.0) as client:
-        ollama_url = os.getenv("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
+        ollama_url = get_ollama_url()
         try:
             result["ollama"] = (await client.get(f"{ollama_url}/api/tags")).is_success
         except httpx.RequestError:
             result["ollama"] = False
 
-        if mode == "comfy_cloud":
-            try:
-                response = await client.get(
-                    f"{COMFY_CLOUD_BASE_URL}/api/v2/jobs?limit=1",
-                    headers={"Authorization": f"Bearer {COMFY_API_KEY}"},
-                )
-                result["comfyui"] = True
-                result["cloud_auth"] = response.status_code not in (401, 403)
-            except httpx.RequestError:
-                result["comfyui"] = False
-                result["cloud_auth"] = False
-        elif mode == "local":
-            comfy_url = os.getenv("COMFY_URL", "http://127.0.0.1:8188").rstrip("/")
-            try:
-                result["comfyui"] = (await client.get(f"{comfy_url}/system_stats")).is_success
-            except httpx.RequestError:
-                result["comfyui"] = False
-    if mode in ("cloudflare", "pollinations"):
-        result["workflow"] = None
-    else:
+        comfy_url = get_comfy_url()
         try:
-            load_workflow()
-            result["workflow"] = True
-        except HTTPException:
-            result["workflow"] = False
+            result["comfyui"] = (await client.get(f"{comfy_url}/system_stats")).is_success
+        except httpx.RequestError:
+            result["comfyui"] = False
+    try:
+        load_workflow()
+        result["workflow"] = True
+    except HTTPException:
+        result["workflow"] = False
     return result
 
 
@@ -332,53 +226,25 @@ async def generate(request: GenerateRequest):
     prompt = request.prompt.strip()
     if not prompt:
         raise HTTPException(422, "Bitte eine Asset-Idee eingeben.")
-    use_workflow = IMAGE_API not in ("pollinations", "cloudflare")
-    if use_workflow:
-        workflow, node_id, output_id = load_workflow()
+    workflow, node_id, output_id = load_workflow()
     try:
         async with httpx.AsyncClient(timeout=600.0) as client:
             optimized = await expand_prompt(client, prompt)
             final_prompt = ", ".join(
                 part for part in (optimized, request.base_prompt.strip()) if part
             )
-
-            if IMAGE_API == "cloudflare":
-                try:
-                    data = await run_cloudflare_image(client, final_prompt)
-                except httpx.HTTPStatusError as exc:
-                    if exc.response.status_code == 400 and "NSFW" in exc.response.text:
-                        data = await run_pollinations(client, final_prompt)
-                    else:
-                        raise
-                try:
-                    data = ensure_transparent_png(data)
-                    data = pixelate_png(data)
-                except (UnidentifiedImageError, OSError, Image.DecompressionBombError) as exc:
-                    raise HTTPException(502, "Cloudflare hat kein gültiges Bild zurückgegeben.") from exc
-            elif IMAGE_API == "pollinations":
-                data = await run_pollinations(client, final_prompt)
-                try:
-                    data = ensure_transparent_png(data)
-                    data = pixelate_png(data)
-                except (UnidentifiedImageError, OSError, Image.DecompressionBombError) as exc:
-                    raise HTTPException(502, "Pollinations hat kein gültiges Bild zurückgegeben.") from exc
-            else:
-                workflow[node_id]["inputs"]["text"] = final_prompt
-                if COMFY_API_KEY:
-                    data = await run_cloud_comfy(client, workflow, COMFY_CLOUD_BASE_URL, COMFY_API_KEY)
-                else:
-                    comfy_url = os.getenv("COMFY_URL", "http://127.0.0.1:8188").rstrip("/")
-                    data = await run_local_comfy(client, workflow, comfy_url, output_id)
-                try:
-                    data = ensure_transparent_png(data)
-                except (UnidentifiedImageError, OSError, Image.DecompressionBombError) as exc:
-                    raise HTTPException(502, "ComfyUI hat kein gültiges PNG zurückgegeben.") from exc
+            workflow[node_id]["inputs"]["text"] = final_prompt
+            data = await run_local_comfy(client, workflow, get_comfy_url(), output_id)
+            try:
+                data = ensure_transparent_png(data)
+            except (UnidentifiedImageError, OSError, Image.DecompressionBombError) as exc:
+                raise HTTPException(502, "ComfyUI hat kein gültiges PNG zurückgegeben.") from exc
             return Response(data, media_type="image/png")
     except httpx.TimeoutException as exc:
-        raise HTTPException(504, "Zeitüberschreitung beim Prompt- oder Bilddienst.") from exc
+        raise HTTPException(504, "Zeitüberschreitung bei Ollama oder ComfyUI.") from exc
     except httpx.HTTPStatusError as exc:
         raise HTTPException(502, f"Dienstfehler ({exc.response.status_code}): {exc.response.text[:500]}") from exc
     except httpx.RequestError as exc:
-        raise HTTPException(502, f"Prompt- oder Bilddienst ist nicht erreichbar: {exc}") from exc
+        raise HTTPException(502, f"Ollama oder ComfyUI ist nicht erreichbar: {exc}") from exc
     except (ValueError, KeyError, TypeError, AttributeError) as exc:
-        raise HTTPException(502, "Ungültige Antwort vom Prompt- oder Bilddienst.") from exc
+        raise HTTPException(502, "Ungültige Antwort von Ollama oder ComfyUI.") from exc

@@ -24,19 +24,10 @@ class PipelineTests(unittest.TestCase):
             }, file)
         self.env = patch.dict(os.environ, {
             "COMFY_WORKFLOW": path, "COMFY_PROMPT_NODE_ID": "6",
-            "COMFY_OUTPUT_NODE_ID": "9", "COMFY_API_KEY": "", "IMAGE_API": "",
+            "COMFY_OUTPUT_NODE_ID": "9",
         })
         self.env.start()
         self.addCleanup(self.env.stop)
-        self.api_key = patch.object(backend, "COMFY_API_KEY", "")
-        self.api_key.start()
-        self.addCleanup(self.api_key.stop)
-        self.image_api = patch.object(backend, "IMAGE_API", "")
-        self.image_api.start()
-        self.addCleanup(self.image_api.stop)
-        self.gemini_key = patch.object(backend, "GEMINI_API_KEY", "")
-        self.gemini_key.start()
-        self.addCleanup(self.gemini_key.stop)
         self.client = TestClient(backend.app)
         self.addCleanup(self.client.close)
         self.queued_workflow = None
@@ -55,6 +46,9 @@ class PipelineTests(unittest.TestCase):
     def handler(self, request):
         if request.url.path == "/api/chat":
             data = json.loads(request.content)
+            self.assertEqual(data["model"], "gemma3:4b")
+            self.assertFalse(data["stream"])
+            self.assertEqual(data["messages"][0]["content"], backend.SYSTEM_PROMPT)
             self.assertEqual(data["messages"][1]["content"], "Schwert")
             return httpx.Response(200, json={"message": {"content": "pixel art sword"}})
         if request.url.path == "/prompt":
@@ -164,6 +158,61 @@ class PipelineTests(unittest.TestCase):
         def handler(request):
             raise httpx.ConnectError("offline", request=request)
         self.assertEqual(self.run_pipeline(handler).status_code, 502)
+
+    def test_ollama_model_can_be_overridden_via_env(self):
+        seen_models = []
+
+        def handler(request):
+            if request.url.path == "/api/chat":
+                seen_models.append(json.loads(request.content)["model"])
+                return httpx.Response(200, json={"message": {"content": "pixel art shield"}})
+            return self.handler(request)
+
+        with patch.dict(os.environ, {"OLLAMA_MODEL": "gemma3:4b-it-qat"}):
+            response = self.run_pipeline(handler)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(seen_models, ["gemma3:4b-it-qat"])
+
+    def test_comfy_url_can_be_overridden_via_env(self):
+        seen_urls = []
+
+        def handler(request):
+            if request.url.path != "/api/chat":
+                seen_urls.append(str(request.url).split("?", 1)[0])
+            return self.handler(request)
+
+        with patch.dict(os.environ, {"COMFY_URL": "http://127.0.0.1:9188/"}):
+            response = self.run_pipeline(handler)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(seen_urls, [
+            "http://127.0.0.1:9188/prompt",
+            "http://127.0.0.1:9188/history/job-1",
+            "http://127.0.0.1:9188/view",
+        ])
+
+    def test_invalid_png_from_comfy_is_reported(self):
+        def handler(request):
+            if request.url.path == "/view":
+                return httpx.Response(200, content=b"not-a-png")
+            return self.handler(request)
+
+        response = self.run_pipeline(handler)
+        self.assertEqual(response.status_code, 502)
+        self.assertIn("gültiges PNG", response.json()["detail"])
+
+    def test_status_reports_reachable_ollama(self):
+        def handler(request):
+            if request.url.path == "/api/tags":
+                return httpx.Response(200, json={"models": [{"name": "gemma3:4b"}]})
+            if request.url.path == "/system_stats":
+                return httpx.Response(200, json={})
+            raise AssertionError(str(request.url))
+
+        original_client = httpx.AsyncClient
+        transport = httpx.MockTransport(handler)
+        with patch.object(backend.httpx, "AsyncClient", side_effect=lambda **kwargs: original_client(transport=transport, **kwargs)):
+            data = self.client.get("/status").json()
+        self.assertEqual(data, {"backend": True, "image_api": "local", "llm_api": "ollama", "ollama": True, "comfyui": True, "workflow": True})
 
     def test_health_and_cors(self):
         self.assertEqual(self.client.get("/health").json(), {"status": "ok"})
