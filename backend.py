@@ -4,6 +4,7 @@ import asyncio
 import io
 import json
 import os
+import random
 import time
 from pathlib import Path
 
@@ -234,6 +235,10 @@ async def generate(request: GenerateRequest):
                 part for part in (optimized, request.base_prompt.strip()) if part
             )
             workflow[node_id]["inputs"]["text"] = final_prompt
+            # Randomize seed on every KSampler so each generation is unique.
+            for node in workflow.values():
+                if isinstance(node, dict) and str(node.get("class_type", "")).startswith("KSampler"):
+                    node.setdefault("inputs", {})["seed"] = random.randint(0, 2**63)
             data = await run_local_comfy(client, workflow, get_comfy_url(), output_id)
             try:
                 data = ensure_transparent_png(data)
