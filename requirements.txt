@@ -1,6 +1,13 @@
+# External runtime tools (install separately; these are not pip packages):
+# - Ollama with the gemma3:4b model
+# - ComfyUI with a compatible checkpoint in models/checkpoints
+# - ComfyUI core API nodes: LoadImage, VAEEncode, KSampler
+# - API workflows: workflow_api.json and workflow_img2img_api.json
+# No custom ComfyUI nodes are required.
 Flask>=3.0,<4.0
 gunicorn>=23.0,<24.0
 fastapi>=0.115,<1.0
 uvicorn>=0.30,<1.0
 httpx>=0.27,<1.0
 Pillow>=10.0,<12.0
+pydantic>=2.7,<3.0

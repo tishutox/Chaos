@@ -1,14 +1,14 @@
 {
   "3": {
     "inputs": {
-      "seed": 0,
+      "seed": 95617663696000,
       "steps": 28,
       "cfg": 7,
       "sampler_name": "euler_ancestral",
       "scheduler": "normal",
       "denoise": 1,
       "model": [
-        "17",
+        "18",
         0
       ],
       "positive": [
@@ -92,7 +92,7 @@
         0
       ],
       "vae": [
-        "17",
+        "18",
         2
       ]
     },
@@ -105,7 +105,7 @@
     "inputs": {
       "text": "pixel art, game asset sprite, single isolated object, centered, plain white background",
       "clip": [
-        "17",
+        "18",
         1
       ]
     },
@@ -118,7 +118,7 @@
     "inputs": {
       "text": "blurry, photo, photorealistic, 3d render, scenery, landscape, text, watermark, signature, multiple objects, cropped, gradient background, smooth shading, anti-aliasing, low quality, deformed",
       "clip": [
-        "17",
+        "18",
         1
       ]
     },
@@ -127,7 +127,7 @@
       "title": "Negative Prompt"
     }
   },
-  "17": {
+  "18": {
     "inputs": {
       "ckpt_name": "Pixel Art Diffusion II.safetensors"
     },

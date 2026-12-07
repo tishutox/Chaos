@@ -11,6 +11,15 @@ class RouteTests(unittest.TestCase):
         response = self.client.get("/")
         self.assertEqual(response.status_code, 200)
         self.assertIn(b'href="/settings"', response.data)
+        self.assertIn(b'id="character-form"', response.data)
+        self.assertIn(b'id="character-step"', response.data)
+        self.assertIn(b'Der Held', response.data)
+        self.assertIn(b'id="characters-complete"', response.data)
+        self.assertIn(b'id="generate-animation"', response.data)
+        self.assertIn(b'Jetzt Animation generieren', response.data)
+        self.assertIn(b'id="story-animation"', response.data)
+        self.assertIn(b'id="character-prompt"', response.data)
+        self.assertIn(b'id="character-list"', response.data)
 
     def test_settings_page_and_script_are_available(self):
         response = self.client.get("/settings")

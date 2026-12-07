@@ -17,7 +17,7 @@ const defaults = {
   apiKey: "",
   imageResolution: "1024",
   autoBackground: true,
-  basePrompt: "isolated, centered, no background",
+  basePrompt: "isolated, centered",
   negativePrompt: "blurry, cropped, text, watermark",
   polycount: "15000",
   textureResolution: "1024",

@@ -1,0 +1,153 @@
+{
+  "3": {
+    "inputs": {
+      "seed": 95617663696000,
+      "steps": 32,
+      "cfg": 7,
+      "sampler_name": "euler_ancestral",
+      "scheduler": "normal",
+      "denoise": 0.82,
+      "model": [
+        "22",
+        0
+      ],
+      "positive": [
+        "13",
+        0
+      ],
+      "negative": [
+        "15",
+        0
+      ],
+      "latent_image": [
+        "21",
+        0
+      ]
+    },
+    "class_type": "KSampler",
+    "_meta": {
+      "title": "Img2Img KSampler"
+    }
+  },
+  "9": {
+    "inputs": {
+      "upscale_method": "area",
+      "width": 64,
+      "height": 64,
+      "crop": "disabled",
+      "image": [
+        "12",
+        0
+      ]
+    },
+    "class_type": "ImageScale",
+    "_meta": {
+      "title": "Downscale to Pixel Grid (64x64)"
+    }
+  },
+  "10": {
+    "inputs": {
+      "upscale_method": "nearest-exact",
+      "width": 512,
+      "height": 512,
+      "crop": "disabled",
+      "image": [
+        "9",
+        0
+      ]
+    },
+    "class_type": "ImageScale",
+    "_meta": {
+      "title": "Crisp Pixel Upscale (Nearest Exact)"
+    }
+  },
+  "11": {
+    "inputs": {
+      "filename_prefix": "PixelArt-Img2Img",
+      "images": [
+        "10",
+        0
+      ]
+    },
+    "class_type": "SaveImage",
+    "_meta": {
+      "title": "Save Img2Img Result"
+    }
+  },
+  "12": {
+    "inputs": {
+      "samples": [
+        "3",
+        0
+      ],
+      "vae": [
+        "22",
+        2
+      ]
+    },
+    "class_type": "VAEDecode",
+    "_meta": {
+      "title": "VAE Decode"
+    }
+  },
+  "13": {
+    "inputs": {
+      "text": "pixel art, same character as the reference, different full-body pose, pure white background",
+      "clip": [
+        "22",
+        1
+      ]
+    },
+    "class_type": "CLIPTextEncode",
+    "_meta": {
+      "title": "Img2Img Positive Prompt"
+    }
+  },
+  "15": {
+    "inputs": {
+      "text": "blurry, photo, photorealistic, 3d render, scenery, landscape, text, watermark, signature, multiple objects, cropped, gradient background, smooth shading, anti-aliasing, low quality, deformed, ground, floor, platform, cast shadow",
+      "clip": [
+        "22",
+        1
+      ]
+    },
+    "class_type": "CLIPTextEncode",
+    "_meta": {
+      "title": "Img2Img Negative Prompt"
+    }
+  },
+  "20": {
+    "inputs": {
+      "image": "asset-reference-placeholder.png"
+    },
+    "class_type": "LoadImage",
+    "_meta": {
+      "title": "Load Character Reference"
+    }
+  },
+  "21": {
+    "inputs": {
+      "pixels": [
+        "20",
+        0
+      ],
+      "vae": [
+        "22",
+        2
+      ]
+    },
+    "class_type": "VAEEncode",
+    "_meta": {
+      "title": "Encode Character Reference"
+    }
+  },
+  "22": {
+    "inputs": {
+      "ckpt_name": "Pixel Art Diffusion II.safetensors"
+    },
+    "class_type": "CheckpointLoaderSimple",
+    "_meta": {
+      "title": "Load Checkpoint"
+    }
+  }
+}
