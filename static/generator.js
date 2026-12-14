@@ -32,10 +32,15 @@ const characterList = document.querySelector("#character-list");
 const charactersPlaceholder = document.querySelector("#characters-placeholder");
 const characters = [];
 const characterRoles = ["Der Held", "Der Sidekick", "Der Schurke", "Der Comic Relief"];
-const characterViews = [["front", "Vorne"], ["back", "Hinten"], ["left", "Links"], ["right", "Rechts"]];
+const characterViews = [["right", "Seitenansicht nach rechts"]];
 const walkFrames = Array.from({ length: 4 }, (_, index) => [`walk_${index + 1}`, `Schritt ${index + 1}`]);
-const combatFrames = Array.from({ length: 4 }, (_, index) => [`combat_${index + 1}`, `Kampf ${index + 1}`]);
-const characterSpriteViews = [...characterViews, ...walkFrames, ...combatFrames];
+const characterSpriteViews = [...characterViews, ...walkFrames];
+const dialogueKeywords = document.querySelector("#dialogue-keywords");
+const dialogueText = document.querySelector("#dialogue-text");
+const dialogueSpeaker = document.querySelector("#dialogue-speaker");
+const dialogueNext = document.querySelector("#dialogue-next");
+let dialogueIndex = 0;
+let dialogueFinished = false;
 let animationFrameId = null;
 let animationGenerating = false;
 let animationSprites = null;
@@ -175,7 +180,7 @@ function updateAnimationAvailability() {
     }
     animationSprites = null;
     animationStatus.textContent = allRolesEntered
-      ? "Die Animation wird freigeschaltet, sobald Hintergrund, Richtungsansichten sowie Schritt- und Kampfanimationen bereit sind."
+      ? "Die Animation wird freigeschaltet, sobald Hintergrund, Seitenansichten und Laufbilder bereit sind."
       : "";
     return;
   }
@@ -219,9 +224,15 @@ function loadImageFromBlob(blob) {
   return new Promise((resolve, reject) => {
     const image = new Image();
     const url = URL.createObjectURL(blob);
-    image.onload = () => {
-      URL.revokeObjectURL(url);
-      resolve(image);
+    image.onload = async () => {
+      try {
+        await image.decode();
+        resolve(image);
+      } catch (error) {
+        reject(new Error("Ein Animationsbild konnte nicht dekodiert werden."));
+      } finally {
+        URL.revokeObjectURL(url);
+      }
     };
     image.onerror = () => {
       URL.revokeObjectURL(url);
@@ -269,32 +280,19 @@ async function prepareAnimationSprites() {
   const entries = await Promise.all(characterRoles.map(async (role) => {
     const character = characters.find((item) => item.name === role);
     if (!character || !characterSpriteViews.every(([view]) => character.assets?.[view] instanceof Blob)) {
-      throw new Error(`Richtungsansichten oder Animationsframes für ${role} fehlen.`);
+      throw new Error(`Seitenansicht oder Laufbilder für ${role} fehlen.`);
     }
     const views = await Promise.all(characterSpriteViews.map(async ([view]) => [
       view,
-      await loadCroppedSprite(character.assets[view]),
+      await loadImageFromBlob(character.assets[view]),
     ]));
     return [role, Object.fromEntries(views)];
   }));
   return Object.fromEntries(entries);
 }
 
-function animationEase(time, start, end) {
-  const amount = Math.max(0, Math.min(1, (time - start) / (end - start)));
-  return amount * amount * (3 - (2 * amount));
-}
-
 function loopingAnimationFrame(sprites, sequence, time) {
-  const index = (Math.floor(time * 8) % 4) + 1;
-  return sprites[`${sequence}_${index}`];
-}
-
-function timedAnimationFrame(sprites, sequence, time, start, end) {
-  if (time < start || time >= end) return null;
-  const progress = (time - start) / (end - start);
-  const index = Math.min(4, Math.floor(progress * 4) + 1);
-  return sprites[`${sequence}_${index}`];
+  return sprites[`${sequence}_${(Math.floor(time * 8) % 4) + 1}`];
 }
 
 function drawAnimationBackdrop(context, image) {
@@ -329,233 +327,183 @@ function drawAnimationSprite(context, sprite, x, ground, height, rotation = 0, f
   context.restore();
 }
 
-const storyDialogue = [
-  { start: 0, end: 1.6, speaker: "Der Schurke", portrait: "left", text: "Diese Lichtung gehört jetzt mir!" },
-  { start: 1.6, end: 2.9, speaker: "Der Held", portrait: "front", text: "Nicht, solange wir zusammenhalten." },
-  { start: 2.9, end: 4.45, speaker: "Der Sidekick", portrait: "right", text: "Ich lenke ihn ab - jetzt, Held!" },
-  { start: 4.45, end: 5.85, speaker: "Der Schurke", portrait: "left", text: "Was? Das war nicht Teil meines Plans!" },
-  { start: 5.85, end: 7.35, speaker: "Der Comic Relief", portrait: "left", text: "War das so geplant? Ich glaube schon." },
-  { start: 7.35, end: 9.2, speaker: "Der Held", portrait: "front", text: "Geschafft. Zusammen sind wir stark." },
-];
-
-function drawSceneHeader(context, time) {
-  context.fillStyle = "rgba(14, 24, 39, .82)";
-  context.fillRect(24, 18, 296, 34);
-  context.fillStyle = "#e9c66e";
-  context.fillRect(24, 18, 5, 34);
-  context.fillStyle = "#fff4d6";
-  context.font = "bold 15px monospace";
-  context.textAlign = "left";
-  context.fillText(time >= 7.35 ? "KAPITEL 01  /  SIEG" : "KAPITEL 01  /  DIE LICHTUNG", 42, 40);
+function updateDialogue() {
+  const entry = animationSprites?.dialogue[dialogueIndex];
+  dialogueSpeaker.textContent = entry?.speaker || "";
+  dialogueText.textContent = entry?.text || "";
+  dialogueNext.disabled = dialogueFinished || !entry;
+  dialogueNext.textContent = dialogueIndex === (animationSprites?.dialogue.length ?? 0) - 1
+    ? "Dialog beenden" : "Weiter (Enter / Leertaste)";
 }
 
-function drawDialogueBox(context, cast, time) {
-  const entry = storyDialogue.find(({ start, end }) => time >= start && time < end)
-    || storyDialogue[storyDialogue.length - 1];
-  const box = { x: 18, y: 418, width: 924, height: 110 };
-  const portrait = cast[entry.speaker]?.[entry.portrait];
-
-  context.save();
-  context.fillStyle = "rgba(12, 20, 33, .94)";
-  context.fillRect(box.x, box.y, box.width, box.height);
-  context.lineWidth = 3;
-  context.strokeStyle = "#e9c66e";
-  context.strokeRect(box.x + 1.5, box.y + 1.5, box.width - 3, box.height - 3);
-  context.lineWidth = 1;
-  context.strokeStyle = "rgba(255, 255, 255, .55)";
-  context.strokeRect(box.x + 8.5, box.y + 8.5, box.width - 17, box.height - 17);
-
-  context.fillStyle = "#18283e";
-  context.fillRect(36, 427, 72, 88);
-  context.strokeStyle = "#e9c66e";
-  context.strokeRect(36.5, 427.5, 71, 87);
-  if (portrait) {
-    context.imageSmoothingEnabled = false;
-    context.drawImage(portrait, 42, 432, 60, 78);
+function advanceDialogue() {
+  if (!animationSprites?.dialogue.length || animationOutput.hidden || dialogueFinished) return;
+  if (dialogueIndex < animationSprites.dialogue.length - 1) dialogueIndex += 1;
+  else {
+    dialogueFinished = true;
+    setCharacterStatus(animationStatus, "Dialog beendet. Die Szene kann erneut abgespielt werden.");
   }
-
-  context.font = "bold 16px monospace";
-  context.textAlign = "left";
-  const nameWidth = Math.min(250, context.measureText(entry.speaker).width + 24);
-  context.fillStyle = "#e9c66e";
-  context.fillRect(128, 402, nameWidth, 29);
-  context.fillStyle = "#172338";
-  context.fillText(entry.speaker, 140, 422);
-
-  const visibleLength = Math.floor(Math.max(0, time - entry.start) * 38);
-  const visibleText = entry.text.slice(0, visibleLength);
-  const words = visibleText.split(/\s+/).filter(Boolean);
-  const lines = [""];
-  context.font = "17px monospace";
-  for (const word of words) {
-    const line = lines.length - 1;
-    const candidate = lines[line] ? `${lines[line]} ${word}` : word;
-    if (context.measureText(candidate).width > 770 && lines[line]) lines.push(word);
-    else lines[line] = candidate;
-  }
-  context.fillStyle = "#f4f2e9";
-  for (const [index, line] of lines.entries()) {
-    context.fillText(line, 132, 462 + (index * 24));
-  }
-  if (visibleLength >= entry.text.length && Math.floor(time * 3) % 2 === 0) {
-    context.fillStyle = "#e9c66e";
-    context.fillText("▼", 905, 506);
-  }
-  context.restore();
+  updateDialogue();
 }
 
-function drawDustPuffs(context, x, ground, time, offset = 0) {
-  context.save();
-  context.fillStyle = "#ead8b2";
-  for (let index = 0; index < 4; index += 1) {
-    const phase = ((time * 4.5) + (index * 0.25) + offset) % 1;
-    const size = 8 - (phase * 4);
-    context.globalAlpha = (1 - phase) * 0.55;
-    context.fillRect(x - 20 - (phase * 28), ground - 4 - (phase * 15), size, size * 0.65);
-  }
-  context.restore();
-}
+dialogueNext.addEventListener("click", advanceDialogue);
+dialogueNext.addEventListener("keydown", (event) => {
+  if (event.repeat && ["Enter", " "].includes(event.key)) event.preventDefault();
+});
+document.addEventListener("keydown", (event) => {
+  if (event.repeat || !["Enter", " "].includes(event.key) || animationOutput.hidden ||
+      event.target.closest("input, textarea, select, button, a, [contenteditable]")) return;
+  event.preventDefault();
+  advanceDialogue();
+});
 
-function drawCombatImpact(context, x, y, time) {
-  const progress = Math.max(0, Math.min(1, (time - 4.45) / 0.7));
-  const opacity = 1 - progress;
+function drawSpeechBubble(context, entry, speakerX) {
+  const width = 340;
+  const padding = 18;
+  const lineHeight = 24;
   context.save();
-  context.globalAlpha = opacity;
-  context.lineWidth = 4;
-  context.strokeStyle = "#fff1bd";
-  context.beginPath();
-  context.ellipse(x, y + 20, 16 + (progress * 66), 7 + (progress * 22), 0, 0, Math.PI * 2);
-  context.stroke();
-  context.strokeStyle = "#e9b94e";
+  context.font = "18px sans-serif";
+  // Wrap by character as well as by word so long words stay inside the bubble.
+  const lines = [];
+  let line = "";
+  for (const word of entry.text.split(/\s+/)) {
+    const candidate = line ? `${line} ${word}` : word;
+    if (context.measureText(candidate).width <= width - padding * 2) {
+      line = candidate;
+      continue;
+    }
+    if (line) lines.push(line);
+    line = "";
+    for (const letter of word) {
+      if (context.measureText(line + letter).width > width - padding * 2) {
+        lines.push(line);
+        line = "";
+      }
+      line += letter;
+    }
+  }
+  if (line) lines.push(line);
+  const height = 58 + lines.length * lineHeight;
+  const x = Math.max(12, Math.min(animationCanvas.width - width - 12, speakerX - width / 2));
+  const y = Math.max(12, 240 - height);
+  const tipX = Math.max(24, Math.min(animationCanvas.width - 24, speakerX));
+  const tailX = Math.max(x + 24, Math.min(x + width - 24, tipX));
+  context.fillStyle = "#fffdf5";
+  context.strokeStyle = "#283344";
   context.lineWidth = 3;
   context.beginPath();
-  context.moveTo(x - 46, y + 37);
-  context.quadraticCurveTo(x - 2, y - 30, x + 44, y - 8);
+  context.moveTo(x + 14, y);
+  context.lineTo(x + width - 14, y);
+  context.quadraticCurveTo(x + width, y, x + width, y + 14);
+  context.lineTo(x + width, y + height - 14);
+  context.quadraticCurveTo(x + width, y + height, x + width - 14, y + height);
+  context.lineTo(tailX + 12, y + height);
+  context.lineTo(tipX, y + height + 24);
+  context.lineTo(tailX - 12, y + height);
+  context.lineTo(x + 14, y + height);
+  context.quadraticCurveTo(x, y + height, x, y + height - 14);
+  context.lineTo(x, y + 14);
+  context.quadraticCurveTo(x, y, x + 14, y);
+  context.closePath();
+  context.fill();
   context.stroke();
+  context.fillStyle = "#283344";
+  context.textAlign = "left";
+  context.textBaseline = "top";
+  context.font = "bold 17px sans-serif";
+  context.fillText(entry.speaker, x + padding, y + 14, width - padding * 2);
+  context.font = "18px sans-serif";
+  lines.forEach((text, index) => context.fillText(text, x + padding, y + 42 + index * lineHeight));
   context.restore();
 }
 
 function drawStoryFrame(sprites, time) {
   const context = animationCanvas.getContext("2d");
   if (!context) throw new Error("Animations-Canvas ist nicht verfügbar.");
-  const cast = sprites.characters;
-  const sidekick = cast["Der Sidekick"];
-  const hero = cast["Der Held"];
-  const villain = cast["Der Schurke"];
-  const comicRelief = cast["Der Comic Relief"];
-  const ground = animationCanvas.height * 0.71;
-  const sidekickHelp = animationEase(time, 0.9, 2.4);
-  const heroCharge = animationEase(time, 2.4, 3.8);
-  const villainApproach = animationEase(time, 0.7, 2.6);
-  const comicApproach = animationEase(time, 1.2, 2.8);
-  const villainFall = animationEase(time, 4.9, 5.7);
-  const comicFall = animationEase(time, 6.8, 7.5);
-  const sidekickX = 105 + (sidekickHelp * 170);
-  const heroX = 285 + (heroCharge * 245);
-  const villainX = 760 - (villainApproach * 125);
-  const comicX = 895 - (comicApproach * 50);
-  const heroJump = time >= 3.9 && time <= 4.8
-    ? Math.sin(((time - 3.9) / 0.9) * Math.PI) * 46
-    : 0;
-  const sidekickWalking = time >= 0.9 && time < 2.4;
-  const heroWalking = time >= 2.4 && time < 3.8;
-  const villainWalking = time >= 0.7 && time < 2.6;
-  const comicWalking = time >= 1.2 && time < 2.8;
-  const sidekickCombat = timedAnimationFrame(sidekick, "combat", time, 3.6, 5.5);
-  const heroCombat = timedAnimationFrame(hero, "combat", time, 3.8, 5.6);
-  const villainCombat = timedAnimationFrame(villain, "combat", time, 3.5, 5.4);
-  const comicCombat = timedAnimationFrame(comicRelief, "combat", time, 6.6, 7.5);
-  const sidekickSprite = sidekickCombat || (time >= 5.5 ? sidekick.combat_4
-    : sidekickWalking ? loopingAnimationFrame(sidekick, "walk", time - 0.5)
-      : sidekick.right);
-  const heroSprite = heroCombat || (time >= 5.6 ? hero.combat_4
-    : heroWalking ? loopingAnimationFrame(hero, "walk", time - 2.0)
-      : hero.front);
-  const villainSprite = villainCombat || (time >= 5.4 ? villain.combat_4
-    : villainWalking ? loopingAnimationFrame(villain, "walk", time - 0.5)
-      : villain.left);
-  const comicSprite = comicCombat || (time >= 7.5 ? comicRelief.combat_4
-    : comicWalking ? loopingAnimationFrame(comicRelief, "walk", time - 1.0)
-      : comicRelief.left);
-  const villainFlip = villainWalking && !villainCombat;
-
-  const impactShake = Math.max(0, 1 - (Math.abs(time - 4.55) / 0.16));
-  const villainGround = ground + (villainFall * 18);
-  const comicGround = ground + (comicFall * 18);
-  context.save();
-  context.translate(Math.sin(time * 190) * impactShake * 4, Math.cos(time * 160) * impactShake * 2);
+  context.clearRect(0, 0, animationCanvas.width, animationCanvas.height);
   drawAnimationBackdrop(context, sprites.background);
-  if (sidekickWalking) drawDustPuffs(context, sidekickX, ground, time);
-  if (heroWalking) drawDustPuffs(context, heroX, ground, time, 0.2);
-  if (villainWalking) drawDustPuffs(context, villainX, ground, time, 0.4);
-  if (comicWalking) drawDustPuffs(context, comicX, ground, time, 0.6);
-  drawGroundShadow(context, sidekickSprite, sidekickX, ground, 145);
-  drawGroundShadow(context, heroSprite, heroX, ground - heroJump, 160);
-  drawGroundShadow(context, villainSprite, villainX, villainGround, 150);
-  drawGroundShadow(context, comicSprite, comicX + (comicFall * 16), comicGround, 135);
-  drawAnimationSprite(context, sidekickSprite, sidekickX, ground, 145);
-  drawAnimationSprite(context, heroSprite, heroX, ground - heroJump, 160);
-  drawAnimationSprite(
-    context,
-    villainSprite,
-    villainX,
-    villainGround,
-    150,
-    villainFall * (Math.PI / 2),
-    villainFlip,
-  );
-  drawAnimationSprite(
-    context,
-    comicSprite,
-    comicX + (comicFall * 16),
-    comicGround,
-    135,
-    comicFall * (Math.PI / 2),
-  );
-  if (time >= 4.45 && time <= 5.15) {
-    drawCombatImpact(context, (heroX + villainX) / 2, ground - 115 - heroJump, time);
+  // Keep the entire group visible for most of each crossing. While the user
+  // reads, the walk loops without advancing or replacing the current dialogue.
+  const travel = (600 + time * 48) % (animationCanvas.width + 720);
+  for (const [index, role] of characterRoles.entries()) {
+    const sprite = loopingAnimationFrame(sprites.characters[role], "walk", time);
+    const x = travel - 160 - index * 145;
+    drawAnimationSprite(context, sprite, x, 500, 300);
   }
-  if (time >= 7.25 && time <= 8) drawDustPuffs(context, comicX + 16, ground, time, 0.3);
-  context.restore();
-  drawSceneHeader(context, time);
-  drawDialogueBox(context, cast, time);
+  const entry = sprites.dialogue[dialogueIndex];
+  if (entry && !dialogueFinished) {
+    const speakerIndex = characterRoles.indexOf(entry.speaker);
+    drawSpeechBubble(context, entry, travel - 160 - speakerIndex * 145);
+  }
 }
 
 function playStoryAnimation(sprites) {
   if (animationFrameId !== null) cancelAnimationFrame(animationFrameId);
-  const startedAt = performance.now();
-  const duration = 9.2;
+  dialogueIndex = 0;
+  dialogueFinished = false;
   animationOutput.hidden = false;
+  updateDialogue();
+  dialogueNext.focus({ preventScroll: true });
+  const startedAt = performance.now();
+  // Paint immediately, including on the very first playback.
+  drawStoryFrame(sprites, 0);
   const render = (now) => {
-    const elapsed = Math.min(duration, (now - startedAt) / 1000);
-    drawStoryFrame(sprites, elapsed);
-    if (elapsed < duration) {
-      animationFrameId = requestAnimationFrame(render);
-    } else {
-      animationFrameId = null;
-      setCharacterStatus(animationStatus, "Animation fertig. Du kannst sie erneut abspielen.");
-    }
+    drawStoryFrame(sprites, (now - startedAt) / 1000);
+    animationFrameId = requestAnimationFrame(render);
   };
   animationFrameId = requestAnimationFrame(render);
 }
 
 async function generateStoryAnimation() {
+  if (!dialogueKeywords.value.trim()) {
+    setCharacterStatus(animationStatus, "Bitte zuerst Stichwörter für den Dialog eingeben.", true);
+    dialogueKeywords.focus();
+    return;
+  }
+  if (animationFrameId !== null) cancelAnimationFrame(animationFrameId);
+  animationFrameId = null;
+  animationOutput.hidden = true;
+  animationSprites = null;
+  replayAnimationButton.disabled = true;
+  dialogueKeywords.disabled = true;
   animationGenerating = true;
   generateAnimationButton.disabled = true;
-  setCharacterStatus(animationStatus, "Die vier Ansichten jeder Rolle werden für die Animation vorbereitet.");
+  setCharacterStatus(animationStatus, "Ollama schreibt den Dialog. Die Laufanimation wird vorbereitet.");
   try {
+    const { backendUrl } = getGenerationSettings();
+    const dialogueRequest = fetch(`${backendUrl}/generate-dialogue`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      credentials: "omit",
+      body: JSON.stringify({ keywords: dialogueKeywords.value.trim(),
+        characters: characters.map(({ name, prompt }) => ({ name, description: prompt })) }),
+    }).then(async (response) => {
+      const dialogue = await response.json();
+      if (!response.ok) throw new Error(typeof dialogue.detail === "string" ? dialogue.detail : "Dialog konnte nicht erstellt werden.");
+      if (!Array.isArray(dialogue.lines) || !dialogue.lines.length) throw new Error("Ollama hat keinen Dialog geliefert.");
+      return dialogue.lines;
+    }).then((lines) => ({ lines }), (error) => ({ error }));
     const [charactersSprites, background] = await Promise.all([
       prepareAnimationSprites(),
       loadImageFromBlob(backgroundAsset),
     ]);
-    animationSprites = { characters: charactersSprites, background };
+    animationSprites = { characters: charactersSprites, background, dialogue: [] };
     animationOutput.hidden = false;
-    setCharacterStatus(animationStatus, "Die Animation wird abgespielt.");
     playStoryAnimation(animationSprites);
+    setCharacterStatus(animationStatus, "Die Figuren laufen bereits. Ollama erstellt noch den Dialog …");
+    const dialogueResult = await dialogueRequest;
+    if (dialogueResult.error) throw dialogueResult.error;
+    // Add the dialogue to the running scene without restarting its clock.
+    animationSprites.dialogue = dialogueResult.lines;
+    updateDialogue();
+    dialogueNext.focus({ preventScroll: true });
+    setCharacterStatus(animationStatus, "Die Figuren laufen. Dialog mit Enter, Leertaste oder Weiter fortsetzen.");
   } catch (error) {
     setCharacterStatus(animationStatus, `Animation fehlgeschlagen: ${error.message}`, true);
   } finally {
     animationGenerating = false;
+    replayAnimationButton.disabled = false;
+    dialogueKeywords.disabled = false;
     updateAnimationAvailability();
   }
 }
@@ -563,7 +511,7 @@ async function generateStoryAnimation() {
 generateAnimationButton.addEventListener("click", () => { void generateStoryAnimation(); });
 replayAnimationButton.addEventListener("click", () => {
   if (!animationSprites) return;
-  setCharacterStatus(animationStatus, "Die Animation wird abgespielt.");
+  setCharacterStatus(animationStatus, "Die Figuren laufen. Dialog mit Enter, Leertaste oder Weiter fortsetzen.");
   playStoryAnimation(animationSprites);
 });
 
@@ -607,7 +555,7 @@ function createCharacterCard(character) {
   const generateButton = document.createElement("button");
   generateButton.className = "generate-button";
   generateButton.type = "button";
-  generateButton.innerHTML = "Alle 12 Sprites erneut generieren <span aria-hidden=\"true\">→</span>";
+  generateButton.innerHTML = "Alle 5 Sprites erneut generieren <span aria-hidden=\"true\">→</span>";
   const status = document.createElement("p");
   status.className = "character-status";
   status.setAttribute("role", "status");
@@ -617,7 +565,7 @@ function createCharacterCard(character) {
     if (character.assets) {
       character.assets = null;
       updateAnimationAvailability();
-      setCharacterStatus(status, "Beschreibung geändert. Bitte alle Richtungs- und Animationssprites erneut generieren.");
+      setCharacterStatus(status, "Beschreibung geändert. Bitte Seitenansicht und Laufbilder erneut generieren.");
     }
   });
 
@@ -652,7 +600,9 @@ function createCharacterCard(character) {
   const sequenceResults = document.createElement("div");
   sequenceResults.className = "character-sequences";
   sequenceResults.hidden = true;
-  for (const [titleText, frames] of [["Schrittanimation", walkFrames], ["Kampfanimation", combatFrames]]) {
+  for (const [titleText, frames] of [
+    ["Schrittanimation", walkFrames],
+  ]) {
     const details = document.createElement("details");
     details.className = "character-debug character-sequence";
     const summary = document.createElement("summary");
@@ -702,7 +652,7 @@ async function generateCharacter(
   button.disabled = true;
   removeButton.disabled = true;
   updateAnimationAvailability();
-  setCharacterStatus(status, "Frontsprite wird erzeugt; die übrigen 11 Ansichten und Animationsframes folgen per Image-to-Image. Das dauert einige Minuten …");
+  setCharacterStatus(status, "Die Seitenansicht wird erstellt. Danach entstehen vier Laufbilder mit derselben Referenz und festen Posen. Das dauert einige Minuten …");
   promptDebug.hidden = true;
   promptDebug.open = false;
   generatedPrompt.textContent = "";
@@ -733,20 +683,18 @@ async function generateCharacter(
       throw new Error(detail);
     }
     const turnaround = await response.json();
-    if (!Array.isArray(turnaround.walk_frames) || turnaround.walk_frames.length !== walkFrames.length ||
-        !Array.isArray(turnaround.combat_frames) || turnaround.combat_frames.length !== combatFrames.length) {
-      throw new Error("ComfyUI hat nicht alle Schritt- und Kampfanimationsframes zurückgegeben.");
+    if (!Array.isArray(turnaround.walk_frames) || turnaround.walk_frames.length !== walkFrames.length) {
+      throw new Error("ComfyUI hat nicht alle vier Laufbilder zurückgegeben.");
     }
     const assets = Object.fromEntries(characterViews.map(([view]) => [
       view,
       pngBlobFromBase64(turnaround[view]),
     ]));
+
     for (const [index, [view]] of walkFrames.entries()) {
       assets[view] = pngBlobFromBase64(turnaround.walk_frames[index]);
     }
-    for (const [index, [view]] of combatFrames.entries()) {
-      assets[view] = pngBlobFromBase64(turnaround.combat_frames[index]);
-    }
+
     character.assets = assets;
     if (typeof turnaround.ollama_prompt === "string" && !generatedPrompt.textContent) {
       generatedPrompt.textContent = turnaround.ollama_prompt;
@@ -777,7 +725,7 @@ async function generateCharacter(
     } catch (error) {
       throw new Error(`Sprites erstellt, aber nicht lokal gespeichert: ${error.message}. Die Downloads sind weiterhin verfügbar.`);
     }
-    setCharacterStatus(status, "Richtungsansichten, Schritt- und Kampfanimation erstellt und lokal gespeichert.");
+    setCharacterStatus(status, "Seitenansicht und vier Laufbilder erstellt und lokal gespeichert.");
   } catch (error) {
     setCharacterStatus(status, `Fehler: ${error.message}`, true);
   } finally {

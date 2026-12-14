@@ -222,11 +222,15 @@ document.querySelector("#test-connection").addEventListener("click", async (even
   connectionStatus.classList.remove("is-connected");
   try {
     const backendUrl = readForm().backendUrl;
-    const url = `${(backendUrl || defaultBackendUrl()).replace(/\/+$/, "")}/health`;
+    const url = `${(backendUrl || defaultBackendUrl()).replace(/\/+$/, "")}/status`;
     const response = await fetch(url, { signal: controller.signal, credentials: "omit", cache: "no-store" });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const services = await response.json();
+    if (!services.sprite_pipeline?.ready) {
+      throw new Error(services.sprite_pipeline?.missing?.join("; ") || "Sprite-Workflow nicht eingerichtet.");
+    }
     if (connectionController !== controller) return;
-    showStatus(connectionStatus, "Verbunden");
+    showStatus(connectionStatus, "Verbunden – Ollama und Sprite-Workflow bereit");
     connectionStatus.classList.add("is-connected");
   } catch (error) {
     if (connectionController === controller) {

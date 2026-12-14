@@ -3,8 +3,8 @@ Set-Location $PSScriptRoot
 if (-not (Test-Path .\workflow_api.json)) {
     Write-Warning "workflow_api.json fehlt. In ComfyUI 'Save (API Format)' wählen und die Datei hier ablegen."
 }
-if (-not (Test-Path .\workflow_img2img_api.json)) {
-    Write-Warning "workflow_img2img_api.json fehlt. Der Img2Img-Workflow wird für die Sprite-Ansichten benötigt."
+if (-not (Test-Path .\workflow_sprites_api.json)) {
+    Write-Warning "workflow_sprites_api.json fehlt. Der Referenz- und Posenworkflow wird fuer Charaktere benoetigt."
 }
 
 $python = ".\.venv\Scripts\python.exe"
@@ -19,5 +19,19 @@ if (-not (Test-Path $python)) {
         throw "Python-Abhangigkeiten konnten nicht installiert werden."
     }
 }
+
+# Flask in einem eigenen, versteckten Prozess starten, damit Uvicorn das aktuelle
+# Terminal fuer seine Ausgabe und zum Beenden mit Ctrl+C behalten kann.
+$frontendListener = Get-NetTCPConnection -State Listen -LocalPort 5000 -ErrorAction SilentlyContinue
+if (-not $frontendListener) {
+    Start-Process -FilePath $python `
+        -ArgumentList @("main.py") `
+        -WorkingDirectory $PSScriptRoot `
+        -WindowStyle Hidden
+    Start-Sleep -Seconds 2
+}
+
+Write-Host "Frontend: http://127.0.0.1:5000"
+Write-Host "Backend:  http://127.0.0.1:8000"
 
 & $python -m uvicorn backend:app --host 0.0.0.0 --port 8000

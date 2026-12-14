@@ -1,6 +1,6 @@
 # Asset Generator
 
-Hochschulprojekt: ein browserbasierter, vollständig lokal betriebener Generator für Pixel-Art-Game-Assets (2D). Die Prompt-Erweiterung läuft lokal über **Ollama** (`gemma3:4b`) und die Bild-Erzeugung lokal über getrennte **ComfyUI-Workflows** für Text-to-Image und Image-to-Image.
+Hochschulprojekt: ein browserbasierter, lokal betriebener Generator für Pixel-Art-Game-Assets. **Ollama** (`gemma3:4b`) beschreibt die Figur; **ComfyUI** erzeugt ihre Sprites mit **IP-Adapter Plus SDXL** als Bildreferenz und **OpenPose-ControlNet SDXL** zur Posensteuerung. Keine LoRA erforderlich.
 
 ## Architektur
 
@@ -8,42 +8,63 @@ Hochschulprojekt: ein browserbasierter, vollständig lokal betriebener Generator
 Frontend (Flask)  →  Backend (FastAPI)  →  Ollama gemma3:4b (Prompt) + ComfyUI (Bild)  →  PNG
 ```
 
-1. Die **Prompt-Erweiterung** läuft lokal über **Ollama** (`gemma3:4b`).
-2. Die **Bild-Erzeugung** läuft lokal über ComfyUI: `workflow_api.json` für Text-to-Image und `workflow_img2img_api.json` für Img2Img.
-3. Der Generator fragt die Rollen nacheinander ab: Der Held, Der Sidekick, Der Schurke und Der Comic Relief. Pro Rolle wird das Frontsprite per Text-to-Image erstellt. Die restlichen Richtungsansichten und je vier Frames für Schritt- und Kampfanimation werden per Image-to-Image erstellt. Die Walk- und Kampfsequenzen verwenden jeweils das vorherige Frame als Referenz, damit die Figur konsistent bleibt; jede Ausgabe erhält einen eigenen Seed. Mehrfigurige Aktionsprompts werden vermieden.
-4. Die Img2Img-Ausgaben nutzen stärkere Pose-Änderungen und pose-spezifische Prompts, während Ollama nur die unveränderlichen Charaktermerkmale beschreibt. Das Backend gibt das erzeugte PNG zurück und entfernt einfarbige, randverbundene Hintergründe sowie breite uniforme Bodenbänder algorithmisch.
+1. Ollama übersetzt die Beschreibung einmal in kurze, unveränderliche Figurenmerkmale. Danach wird sein Modell aus dem Speicher entladen, damit ComfyUI den GPU-Speicher nutzen kann.
+2. Der [Sprite-Workflow](workflow_sprites_api.json) erzeugt eine nach rechts gerichtete Seitenreferenz bei **1024 × 1024** mit einem vorgegebenen Skelett. Der vorhandene Checkpoint **Pixel Art Diffusion II ist SDXL**, auch ohne „XL“ im Dateinamen.
+3. IP-Adapter verwendet diese Seitenansicht als feste Referenz der vier Laufbilder. Es gibt keine Kette von Frame zu Frame.
+4. Jeder Frame erhält eine eigene, programmatisch gezeichnete OpenPose-Karte. ControlNet bestimmt die Körperhaltung; IP-Adapter führt Aussehen und Kleidung. Der Sampler beginnt mit einem leeren Latent, damit die Ausgangspose nicht durch klassisches Img2Img festgehalten wird.
+5. Alle Animationsframes teilen Kamera, Leinwand, Checkpoint und Seed. Die Farben aller Sprites werden auf die 48-Farben-Palette der ersten Figur abgebildet. Hintergründe werden entfernt und die Ergebnisse erst **nach** der Generierung auf ein 64 × 64-Pixelraster gebracht (PNG-Vorschau: 512 × 512). Einzelne Posen werden nicht anhand ihrer Höhe neu skaliert; ein Ausfallschritt darf niedriger als der Stand sein.
+6. Fast identische Laufbilder werden einmal mit stärkerer Posensteuerung wiederholt. Bleibt ein Duplikat bestehen, meldet die API einen Fehler. Dieser Pixelvergleich ist keine semantische Prüfung der Identität oder Animation.
 
-Der Animationshintergrund wird als zurückgezogene Panoramaansicht mit einer freien, ebenen Spielfläche im unteren Drittel angefordert und mit 1024 × 576 Pixeln (SD, 128 × 72 Pixelraster) oder 1536 × 864 Pixeln (SDXL, 192 × 108 Pixelraster) ausgegeben. Die Canvas-Animation richtet Figuren und Schatten auf dieser Bodenlinie aus, erzählt den Kampf mit Dialogboxen und nutzt Schritt- sowie Kampfsequenzen für alle vier Rollen. Die 3D-Konvertierung (2D → Minecraft-/Voxel-Assets) ist noch nicht implementiert.
+Pro Charakter entstehen **nur fünf Sprites**: eine Seitenansicht nach rechts und vier Laufbilder. Stillstand, Kampf und weitere Blickrichtungen werden nicht generiert. Spielansicht und Blickrichtung haben keine Auswahlfelder. Es gibt keine zusätzlichen Exporte. Einzelassets und Hintergründe verwenden weiterhin [workflow_api.json](workflow_api.json).
+
+### Laufende Dialogszene
+
+1. Die vier Rollen und anschließend den Hintergrund beschreiben und generieren.
+2. Unter der Animation **Stichwörter für den Dialog** eingeben, z. B. "verlorener Schatz, Streit über den Weg, Versöhnung".
+3. **Dialog generieren und Szene starten** anklicken. Ollama erhält Stichwörter und Figurenbeschreibungen und schreibt 4-16 deutsche Sprecherzeilen.
+4. Die Figuren laufen wiederholt von links nach rechts. Der Dialog bleibt auf der aktuellen Zeile, bis **Weiter**, **Enter** oder **Leertaste** bestätigt wird. Tastatureingaben in Formularfeldern werden nicht abgefangen.
+5. Nach der letzten Zeile mit "Dialog beenden" abschließen. "Animation erneut abspielen" startet denselben Dialog von vorn; der Startknopf erzeugt einen neuen Dialog.
+
+Die API `/generate-turnaround` liefert jetzt nur `right`, `walk_frames` (vier PNGs) und `ollama_prompt`. `/generate-dialogue` erwartet `keywords` und `characters` mit `name`/`description` und liefert geprüfte `lines` mit `speaker`/`text`. Es wird das bereits konfigurierte Ollama-Modell verwendet; kein zusätzliches Modell ist erforderlich.
+
+Der Animationshintergrund wird als Panorama mit freier Bodenlinie generiert. Die vier Figuren laufen wiederholt von links nach rechts. Der Dialog erscheint als Sprechblase mit Sprechername über der sprechenden Figur und wartet auf Eingabe. Die Blase folgt der Figur und bleibt am Bildschirmrand lesbar.
 
 ## Externe Laufzeit-Tools
 
 Diese Programme und Modelle müssen zusätzlich zu den Python-Paketen installiert bzw. gestartet werden:
 
 - **Ollama** mit heruntergeladenem Modell `gemma3:4b` für die Prompt-Erweiterung.
-- **ComfyUI** mit aktivierter lokaler HTTP-API und `pixelartspritediffusion.safetensors` unter `ComfyUI/models/checkpoints`. Standardmäßig wird der im jeweiligen Workflow eingetragene Checkpoint verwendet.
-- Einen `workflow_api.json`-Text-to-Image-Workflow sowie den separaten `workflow_img2img_api.json`-Workflow im API-Format. Der T2I-Workflow benötigt `CheckpointLoaderSimple`, `KSampler`, `CLIPTextEncode`, `EmptyLatentImage`, `VAEDecode`, `ImageScale` und `SaveImage`; der Img2Img-Workflow zusätzlich fest verbundene `LoadImage`- und `VAEEncode`-Nodes.
+- **ComfyUI** mit `Pixel Art Diffusion II.safetensors` unter `models/checkpoints` (oder einem kompatiblen **SDXL**-Checkpoint über `COMFY_CHECKPOINT`).
+- Custom Nodes: [ComfyUI_IPAdapter_plus](https://github.com/cubiq/ComfyUI_IPAdapter_plus).
+- Die folgenden drei Zusatzmodelle (zusammen ca. 5,9 GB):
 
-Der separate Img2Img-Workflow enthält bereits die verbundenen Core-Nodes `LoadImage → VAEEncode → KSampler`. Das Backend setzt darin nur Eingabebild, Prompts, Seed und Sampling-Werte; es baut keine Nodes zur Laufzeit ein. Es werden keine Custom-Nodes benötigt. Python-Abhängigkeiten stehen in `requirements.txt`; ComfyUI, Ollama und deren Modelle werden separat installiert.
+| Modell | Datei / Ziel unter ComfyUI |
+|---|---|
+| [Xinsir OpenPose SDXL](https://huggingface.co/xinsir/controlnet-openpose-sdxl-1.0) | `models/controlnet/xinsir-openpose-sdxl-1.0.safetensors` |
+| [IP-Adapter Plus SDXL ViT-H](https://huggingface.co/h94/IP-Adapter/tree/main/sdxl_models) | `models/ipadapter/ip-adapter-plus_sdxl_vit-h.safetensors` |
+| [CLIP Vision ViT-H](https://huggingface.co/h94/IP-Adapter/tree/main/models/image_encoder) | `models/clip_vision/CLIP-ViT-H-14-laion2B-s32B-b79K.safetensors` |
+
+Das [Setup-Skript](setup_sprite_models.py) installiert die Custom-Nodes mit festgelegtem Git-Commit und lädt die Dateien mit SHA256-Prüfung herunter. Bereits passende Dateien werden übersprungen; abweichende vorhandene Dateien werden nicht überschrieben. OpenPose-Erkennung/DWPose ist nicht erforderlich: Die Skelettkarten werden direkt erzeugt. Die Posen sind für aufrecht stehende, zweibeinige Figuren ausgelegt. Kleidung, Waffen und Rückseiten können trotz Bildreferenz variieren; pixelgenaue Identität wird nicht garantiert.
 
 ## Einrichtung und Start (lokal)
 
-Voraussetzungen: Python 3, die oben genannten externen Laufzeit-Tools und eine lokale ComfyUI-Installation. `workflow_api.json` ist der per **Save (API Format)** exportierte Text-to-Image-Workflow; `workflow_img2img_api.json` ist der separate Img2Img-Workflow im API-Format. Passe den zweiten Workflow an deinen Checkpoint an, falls du andere Einstellungen oder Nodes verwendest.
+Voraussetzungen: Python 3, Git, Ollama und eine lokale ComfyUI-Installation. Die API-Workflows sind bereits enthalten.
 
 ```powershell
 py -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
 ollama pull gemma3:4b
+python setup_sprite_models.py --comfy-root "C:\Pfad\zu\ComfyUI"
 ```
 
-Ollama (`127.0.0.1:11434`) und ComfyUI (`127.0.0.1:8188`) starten, danach Backend und Frontend in zwei Terminals starten:
+Nach der Erstinstallation ComfyUI vollständig neu starten. Ollama (`127.0.0.1:11434`) und ComfyUI (`127.0.0.1:8188`) müssen laufen. Danach:
 
 ```powershell
-.\start.ps1          # FastAPI-Backend auf Port 8000
-python main.py       # Flask-Frontend auf Port 5000
+.\start.ps1          # Backend: Port 8000; Frontend: Port 5000
 ```
 
-`http://127.0.0.1:8000/status` zeigt den Status beider Workflows (`workflow` und `img2img_workflow`) sowie Ollama und ComfyUI.
+`http://127.0.0.1:8000/status` zeigt unter `sprite_pipeline.ready`, ob die benötigten Nodes und Modelle bereitstehen; `sprite_pipeline.missing` nennt fehlende Dateien. Auch „Verbindung prüfen“ in den Einstellungen prüft diese Voraussetzungen. Fehlende Adapter führen vor dem ersten Generierungsauftrag zu einem verständlichen Fehler; es gibt keinen stillen Rückfall auf unkontrolliertes Img2Img.
 
 ## Frontend-Deployment (optional, Render)
 
@@ -58,7 +79,7 @@ Die Flask-Oberfläche kann optional auf Render (`https://chaos-pt2r.onrender.com
 | `COMFY_URL` | `http://127.0.0.1:8188` | Lokaler ComfyUI-Server |
 | `COMFY_CHECKPOINT` | Checkpoint des jeweiligen Workflows | Optionaler Checkpoint-Override für beide Workflows |
 | `COMFY_WORKFLOW` | `workflow_api.json` | Pfad zum exportierten ComfyUI-API-Workflow |
-| `COMFY_IMG2IMG_WORKFLOW` | `workflow_img2img_api.json` | Separater Img2Img-API-Workflow |
+| `COMFY_IMG2IMG_WORKFLOW` | `workflow_img2img_api.json` | Legacy-Workflow, nur noch über `/status` geprüft |
 | `COMFY_PROMPT_NODE_ID` | automatisch | ID des positiven `CLIPTextEncode`-Nodes |
 | `COMFY_OUTPUT_NODE_ID` | automatisch | ID des `SaveImage`-Nodes |
 | `COMFY_IMG2IMG_PROMPT_NODE_ID` | automatisch | ID des positiven Prompt-Nodes im Img2Img-Workflow |
@@ -72,4 +93,4 @@ Das Backend hat keine Authentifizierung. Die CORS-Liste ist kein Ersatz für Zug
 
 Die Einstellungen werden lokal im Browser gespeichert. Eine leere Backend-URL greift auf die injizierte Backend-URL (bzw. lokale Erkennung) zurück. Basis- und Negativ-Prompt werden auf Charaktere angewendet; deren einfarbige Hintergründe werden entfernt. Der Hintergrund wird als vollständige Szene erhalten und nutzt eigene Landschafts-Prompts. Der API-Key ist ein Platzhalter für zukünftige Erweiterungen und wird für die lokale Pipeline nicht verwendet; er wird unverschlüsselt im localStorage gespeichert und nicht übertragen.
 
-Die Workspace-Verwaltung verwendet IndexedDB `asset-generator`, Store `assets`, mit den Feldern `id`, `kind`, `name`, `characterId`, `view`, `prompt`, `generatedPrompt`, `createdAt`, `linkedAssetId` und `data` (Blob). Die vier Ansichten eines Charakters sind über `linkedAssetId` miteinander verknüpft. Ein JSON-Backup enthält gespeicherte Einstellungen und Assets, aber keinen API-Key und keine ungespeicherten Formularänderungen. Ein Import ersetzt nach Bestätigung Einstellungen und Assets. „Lokale Assets löschen“ leert nur den Asset-Store. Daten und Backups sind nicht verschlüsselt.
+Die Workspace-Verwaltung verwendet IndexedDB `asset-generator`, Store `assets`, mit den Feldern `id`, `kind`, `name`, `characterId`, `view`, `prompt`, `generatedPrompt`, `createdAt`, `linkedAssetId` und `data` (Blob). Die fünf Sprites eines Charakters sind über `linkedAssetId` miteinander verknüpft. Ein JSON-Backup enthält gespeicherte Einstellungen und Assets, aber keinen API-Key und keine ungespeicherten Formularänderungen. Ein Import ersetzt nach Bestätigung Einstellungen und Assets. „Lokale Assets löschen“ leert nur den Asset-Store. Daten und Backups sind nicht verschlüsselt.

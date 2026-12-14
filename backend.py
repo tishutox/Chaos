@@ -19,6 +19,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 from PIL import Image, ImageDraw, UnidentifiedImageError
 from pydantic import BaseModel, Field
+from sprite_pipeline import (
+    build_sprite_workflow, load_sprite_workflow, near_duplicate,
+    pixelize_sprite, reference_palette, render_pose, sprite_dependencies,
+)
 
 RENDER_ORIGIN = "https://chaos-pt2r.onrender.com"
 
@@ -70,9 +74,9 @@ SYSTEM_PROMPT = (
     "or facing direction; these are supplied separately. Never request multiple "
     "characters, alternate poses, sprite sheets, character sheets, grids, or collages. "
     "Never request a transparent or absent background. "
-    "Always include: pixel art, isolated, centered, clean silhouette, crisp pixel edges, "
-    "limited color palette, opaque solid pure white background. "
-    "Keep it under 40 words (comma-separated tags). "
+    "Describe identity only; style and background are added separately. Translate 'Umhang' "
+    "as cape, not robe. Express exclusions positively: 'without helmet' becomes 'bareheaded, visible hair'. "
+    "Keep it under 30 words (comma-separated tags). "
     "Return only the English image prompt tags, without explanation or markdown."
 )
 
@@ -100,11 +104,6 @@ CHARACTER_NEGATIVE_PROMPT = (
     "cast shadow, gradient background, textured background"
 )
 
-IMG2IMG_NEGATIVE_PROMPT = (
-    "(same pose as reference:1.5), near-identical pose, unchanged pose, duplicate image, "
-    "static standing pose, arms hanging straight down, legs together"
-)
-
 BACKGROUND_NEGATIVE_PROMPT = (
     "(people:1.5), (characters:1.5), (creatures:1.4), person, character silhouette, "
     "foreground subject, text, letters, logo, watermark, sprite sheet, collage, grid, "
@@ -114,68 +113,18 @@ BACKGROUND_NEGATIVE_PROMPT = (
 )
 
 TURNAROUND_VIEWS = {
-    "front": "(single front view:1.5), facing viewer, neutral ready stance, feet apart, arms slightly away from torso",
-    "back": "(single rear view:1.5), rotate to face away, show back of clothing and head, same neutral ready stance",
-    "left": "(single left-facing side profile:1.5), rotate to face left, clear side silhouette and visible limbs",
-    "right": "(single right-facing side profile:1.5), rotate to face right, clear side silhouette and visible limbs",
+    "right": "(single right-facing side profile:1.5), facing right, clear side silhouette, relaxed standing pose",
 }
 
 WALK_FRAME_PROMPTS = {
-    "walk_1": "right-facing side profile, exaggerated walk-cycle contact pose, left foot far forward and planted, right leg stretched far back, arms swinging opposite the legs, torso leaning forward, clear gaps between limbs",
-    "walk_2": "right-facing side profile, distinct walk-cycle passing pose, back knee lifted high under the hips, front leg nearly straight, both arms crossing mid-swing, body lowered",
-    "walk_3": "right-facing side profile, opposite exaggerated contact pose, right foot far forward and planted, left leg stretched far back, arms reversed from previous frame, clear gaps between limbs",
-    "walk_4": "right-facing side profile, distinct raised passing pose, front knee lifted, trailing heel high, arms reversed from previous frame, body raised, clear gaps between limbs",
+    "walk_1": "right-facing side profile, dynamic walk cycle contact keyframe, left leg far forward with bent knee and planted foot, right leg extended far behind, left arm back and right arm forward, clearly separated limbs",
+    "walk_2": "right-facing side profile, walk cycle passing keyframe, both legs close under the hips, rear knee lifted high, front foot flat, arms crossing past the torso in mid-swing, clearly different silhouette from contact pose",
+    "walk_3": "right-facing side profile, opposite contact keyframe, right leg far forward with bent knee and planted foot, left leg extended far behind, right arm back and left arm forward, clearly separated limbs",
+    "walk_4": "right-facing side profile, opposite passing keyframe, front knee lifted high, trailing heel raised behind, torso bobbing upward, arms reversed from previous passing pose",
 }
 
-COMBAT_ACTIONS = {
-    "Der Held": (
-        "alone in a balanced guard facing right, knees bent, weapon held diagonally across the chest",
-        "alone in a long forward lunge facing right, front knee bent, back leg stretched, weapon arm extended",
-        "alone in a high follow-through pose, torso turned, weapon raised overhead, feet planted far apart",
-        "alone recovering to a low guard facing right, weapon lowered beside the shoulder, knees bent",
-    ),
-    "Der Schurke": (
-        "alone in a guarded stance facing left, knees bent, weapon held across the body",
-        "alone stepping sharply left, front knee bent, back leg stretched, weapon arm extended",
-        "alone staggering backward, torso leaning, one arm raised, one knee bending, feet apart",
-        "alone falling backward, one knee near the ground, arms spread, full body visible",
-    ),
-    "Der Sidekick": (
-        "alone in a compact ready stance facing right, knees bent, arms held close",
-        "alone sidestepping right, one foot forward, swinging their own staff across the body",
-        "alone leaning forward in a braced pose, staff held diagonally, feet planted wide",
-        "alone recovering to a ready stance facing right, staff raised, feet apart",
-    ),
-    "Der Comic Relief": (
-        "alone posing overconfidently facing right, chest out, knees uneven, arms in a clumsy guard",
-        "alone making a wildly unbalanced swing, arms extended, legs spread, body tilted",
-        "alone stumbling sideways, torso tilted, one foot lifted, arms windmilling",
-        "alone tumbling backward comically, body horizontal, feet in the air, full body visible",
-    ),
-}
-
-IMG2IMG_IDENTITY_PROMPT = (
-    "exactly one character and no other figures; preserve the reference character's recognizable "
-    "face, hair, costume design, accessories, weapon and palette; make a clearly different pose, "
-    "not a near-copy of the reference; prioritize the specified facing direction and action; "
-    "change the limb positions and torso angle while keeping the character identity; "
-    "full-body silhouette with limbs visibly separated, centered sprite, pure white background"
-)
-
-
-def build_character_views(role):
-    actions = COMBAT_ACTIONS.get(role, (
-        "raises their guard",
-        "lunges forward with an attack",
-        "follows through on a hit",
-        "returns to a balanced stance",
-    ))
-    views = {**TURNAROUND_VIEWS, **WALK_FRAME_PROMPTS}
-    views.update({
-        f"combat_{index}": f"combat animation frame {index} of 4, {action}"
-        for index, action in enumerate(actions, 1)
-    })
-    return views
+def build_character_views():
+    return {**TURNAROUND_VIEWS, **WALK_FRAME_PROMPTS}
 
 
 class GenerateRequest(BaseModel):
@@ -347,29 +296,6 @@ def make_white_reference(data):
     output = io.BytesIO()
     background.convert("RGB").save(output, "PNG")
     return output.getvalue()
-
-
-def configure_img2img_reference(workflow, image_name, denoise=0.82):
-    load_image = next(
-        (node for node in workflow.values()
-         if isinstance(node, dict) and node.get("class_type") == "LoadImage"),
-        None,
-    )
-    sampler = next(
-        (node for node in workflow.values()
-         if isinstance(node, dict) and str(node.get("class_type", "")).startswith("KSampler")),
-        None,
-    )
-    if load_image is None or sampler is None:
-        raise HTTPException(503, "Img2Img-Workflow benötigt LoadImage und KSampler.")
-    load_inputs = load_image.get("inputs")
-    sampler_inputs = sampler.get("inputs")
-    if not isinstance(load_inputs, dict) or not isinstance(sampler_inputs, dict):
-        raise HTTPException(503, "Der Img2Img-Workflow hat ungültige Node-Eingaben.")
-    load_inputs["image"] = image_name
-    sampler_inputs["denoise"] = denoise
-    sampler_inputs["steps"] = max(sampler_inputs.get("steps", 0), 40)
-    sampler_inputs["cfg"] = max(sampler_inputs.get("cfg", 0), 8)
 
 
 def active_segments(counts, threshold=2, max_gap=8):
@@ -552,7 +478,7 @@ async def pick_checkpoint(client, comfy_url, workflow=None):
 
 def apply_checkpoint(workflow, ckpt_name, width=None, height=None):
     """Set the checkpoint and a matching latent size (SDXL: 1024, SD 1.x/2.x: 512)."""
-    is_xl = "xl" in ckpt_name.lower()
+    is_xl = "xl" in ckpt_name.lower() or ckpt_name.replace("\\", "/").split("/")[-1].lower() == "pixel art diffusion ii.safetensors"
     size = 1024 if is_xl else 512
     width = width or size
     height = height or size
@@ -568,7 +494,7 @@ def apply_checkpoint(workflow, ckpt_name, width=None, height=None):
 
 def apply_background_resolution(workflow, ckpt_name):
     """Keep the pixel grid detailed while scaling the scene to a 16:9 PNG."""
-    is_xl = "xl" in ckpt_name.lower()
+    is_xl = "xl" in ckpt_name.lower() or ckpt_name.replace("\\", "/").split("/")[-1].lower() == "pixel art diffusion ii.safetensors"
     width, height = (1536, 864) if is_xl else (1024, 576)
     apply_checkpoint(workflow, ckpt_name, width=width, height=height)
     pixel_width, pixel_height = width // 8, height // 8
@@ -588,6 +514,7 @@ async def run_ollama_prompt(client, prompt, ollama_url, system_prompt=SYSTEM_PRO
         json={
             "model": get_ollama_model(),
             "stream": False,
+            "keep_alive": 0,
             "messages": [
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": prompt},
@@ -621,7 +548,11 @@ async def run_local_comfy(client, workflow, comfy_url, output_id):
         if record:
             status = record.get("status", {})
             if status.get("status_str") == "error":
-                raise HTTPException(502, f"ComfyUI-Workflow fehlgeschlagen: {status.get('messages', [])}")
+                errors = [event[1] for event in status.get("messages", [])
+                          if isinstance(event, list) and len(event) == 2 and event[0] == "execution_error"]
+                error = errors[-1] if errors else {}
+                detail = str(error.get("exception_message", "Unbekannter Ausführungsfehler"))[:1000]
+                raise HTTPException(502, f"ComfyUI-Workflow fehlgeschlagen, Node {error.get('node_type', '?')}: {detail}")
             if status.get("completed"):
                 images = record.get("outputs", {}).get(output_id, {}).get("images", [])
                 if not images:
@@ -694,6 +625,20 @@ async def status():
         result["img2img_workflow"] = True
     except HTTPException:
         result["img2img_workflow"] = False
+    result["sprite_pipeline"] = {"ready": False, "missing": ["ComfyUI ist nicht erreichbar."]}
+    if result.get("comfyui"):
+        try:
+            async with httpx.AsyncClient(timeout=5.0) as client:
+                response = await client.get(f"{comfy_url}/object_info")
+                response.raise_for_status()
+                missing, _ = sprite_dependencies(response.json())
+                if not result.get("checkpoint"):
+                    missing.append("Konfigurierter SDXL-Checkpoint fehlt.")
+                if not result.get("ollama"):
+                    missing.append("Ollama ist nicht erreichbar.")
+                result["sprite_pipeline"] = {"ready": not missing, "missing": missing}
+        except (httpx.HTTPError, OSError, ValueError, KeyError, TypeError) as exc:
+            result["sprite_pipeline"] = {"ready": False, "missing": [str(exc)]}
     return result
 
 
@@ -731,11 +676,7 @@ async def generate_pair(request: GenerateRequest):
 
 @app.post("/generate-turnaround")
 async def generate_turnaround(request: GenerateRequest):
-    optimized, images = await generate_images(
-        request,
-        build_character_views(request.role),
-        asset_type="turnaround",
-    )
+    optimized, images = await generate_sprite_images(request)
     return JSONResponse(
         {
             "ollama_prompt": optimized,
@@ -745,10 +686,6 @@ async def generate_turnaround(request: GenerateRequest):
             },
             "walk_frames": [
                 base64.b64encode(images[f"walk_{index}"]).decode("ascii")
-                for index in range(1, 5)
-            ],
-            "combat_frames": [
-                base64.b64encode(images[f"combat_{index}"]).decode("ascii")
                 for index in range(1, 5)
             ],
         },
@@ -770,16 +707,128 @@ async def generate_background(request: GenerateRequest):
     )
 
 
+class DialogueCharacter(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    description: str = Field(max_length=2000)
+
+
+class DialogueRequest(BaseModel):
+    keywords: str = Field(min_length=1, max_length=2000)
+    characters: list[DialogueCharacter] = Field(min_length=1, max_length=4)
+
+
+@app.post("/generate-dialogue")
+async def generate_dialogue(request: DialogueRequest):
+    if not request.keywords.strip():
+        raise HTTPException(422, "Bitte Stichwörter für den Dialog eingeben.")
+    names = [character.name for character in request.characters]
+    schema = {"type": "object", "properties": {"lines": {"type": "array", "minItems": 4,
+        "maxItems": 16, "items": {"type": "object", "properties": {
+            "speaker": {"type": "string", "enum": names},
+            "text": {"type": "string", "minLength": 1, "maxLength": 180}},
+            "required": ["speaker", "text"], "additionalProperties": False}}},
+        "required": ["lines"], "additionalProperties": False}
+    try:
+        async with httpx.AsyncClient(timeout=180.0) as client:
+            response = await client.post(f"{get_ollama_url()}/api/chat", json={
+                "model": get_ollama_model(), "stream": False, "keep_alive": 0, "format": schema,
+                "messages": [{"role": "system", "content":
+                    "Schreibe einen zusammenhängenden deutschen Dialog mit 4 bis 16 kurzen Sätzen. "
+                    "Die Figuren gehen gemeinsam nach rechts. Nutze die Stichwörter als Handlung "
+                    "und die Figurenbeschreibungen als Kontext. Jeder Eintrag ist genau eine "
+                    "Sprecherzeile, maximal 180 Zeichen. Alle Figuren sollen zu Wort kommen. "
+                    "Antworte ausschließlich im vorgegebenen JSON-Format."},
+                    {"role": "user", "content": json.dumps(request.model_dump(), ensure_ascii=False)}]})
+            response.raise_for_status()
+            lines = json.loads(response.json()["message"]["content"])["lines"]
+            if not isinstance(lines, list) or not 4 <= len(lines) <= 16 or any(
+                not isinstance(line, dict) or line.get("speaker") not in names
+                or not isinstance(line.get("text"), str) or not line["text"].strip()
+                or len(line["text"]) > 180 for line in lines
+            ):
+                raise ValueError("Ungültige Sprecher oder Dialogzeilen")
+            return {"lines": [{"speaker": line["speaker"], "text": line["text"].strip()} for line in lines]}
+    except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+        raise HTTPException(502, f"Ollama-Dialog konnte nicht erstellt werden: {exc}") from exc
+
+
+async def generate_sprite_images(request):
+    """One design prompt and raw reference, then independent pose-controlled frames."""
+    if not request.prompt.strip():
+        raise HTTPException(422, "Bitte eine Asset-Idee eingeben.")
+    optimized = None
+    try:
+        template = load_sprite_workflow()
+        async with httpx.AsyncClient(timeout=600.0) as client:
+            comfy_url = get_comfy_url()
+            response = await client.get(f"{comfy_url}/object_info")
+            response.raise_for_status()
+            missing, models = sprite_dependencies(response.json())
+            if missing:
+                raise HTTPException(503, "Sprite-Generierung noch nicht eingerichtet: " + "; ".join(missing)
+                                    + ". setup_sprite_models.py ausführen, dann ComfyUI neu starten.")
+            checkpoint = await pick_checkpoint(client, comfy_url, template)
+            optimized = await expand_prompt(client, request.prompt.strip())
+            negative = ", ".join(filter(None, (
+                "blurry, photo, 3d render, cropped, text, watermark, extra limbs, missing limbs",
+                CHARACTER_NEGATIVE_PROMPT, request.negative_prompt.strip(),
+            )))
+            seed = random.randint(0, 2**63 - 2)
+            images, reference_name, palette = {}, None, None
+            for view, pose_prompt in build_character_views().items():
+                pose_name = await upload_comfy_reference(client, render_pose(view), comfy_url)
+                is_animation = view.startswith(("idle_", "walk_", "combat_"))
+                active_reference = reference_name
+                # Put the pose before long style text; keep the exact identity description
+                # in every frame. The adapter receives the original 1024px image.
+                positive = ", ".join(filter(None, (
+                    "(single right-facing side profile:1.5)" if is_animation else "",
+                    pose_prompt, "pixel art, full body, solo character", optimized,
+                    "same costume, same colors, same equipment, fixed camera distance",
+                    sanitize_character_base_prompt(request.base_prompt),
+                    "opaque, solid pure white background",
+                )))
+                for attempt in range(2):
+                    graph = build_sprite_workflow(
+                        template, checkpoint, models, positive,
+                        negative + ", front view, facing viewer", pose_name,
+                        active_reference, seed + attempt, retry=bool(attempt),
+                    )
+                    raw = await run_local_comfy(client, graph, comfy_url, "output")
+                    cleaned = ensure_transparent_png(raw)
+                    if palette is None:
+                        palette = reference_palette(cleaned)
+                    candidate = pixelize_sprite(cleaned, palette)
+                    comparison_keys = [key for key in images if key in ("front", "right") or key.split("_")[0] == view.split("_")[0]]
+                    repeated = view.startswith(("walk_", "combat_")) and any(
+                        near_duplicate(candidate, images[key]) for key in comparison_keys
+                    )
+                    if not repeated:
+                        break
+                    if attempt:
+                        raise HTTPException(502, f"Frame {view} bleibt trotz Posensteuerung nahezu identisch. "
+                                            "Die Sequenz wurde nicht als erfolgreiche Animation übernommen. Bitte erneut generieren.")
+                images[view] = candidate
+                if reference_name is None:
+                    reference_name = await upload_comfy_reference(client, make_white_reference(cleaned), comfy_url)
+            return optimized, images
+    except HTTPException as exc:
+        raise HTTPException(exc.status_code, exc.detail, headers={
+            **(exc.headers or {}), **({"X-Generated-Prompt": quote(optimized, safe="")} if optimized else {}),
+        }) from exc
+    except (OSError, ValueError, KeyError, TypeError, httpx.HTTPError) as exc:
+        raise HTTPException(502, f"Sprite-Generierung fehlgeschlagen: {exc}", headers=(
+            {"X-Generated-Prompt": quote(optimized, safe="")} if optimized else {}
+        )) from exc
+
+
 async def generate_images(request, views, asset_type="character"):
+    """Basic text-to-image for individual assets and backgrounds."""
     prompt = request.prompt.strip()
     if not prompt:
         raise HTTPException(422, "Bitte eine Asset-Idee eingeben.")
     workflow, node_id, output_id = load_workflow()
-    img2img_config = load_workflow(img2img=True) if asset_type == "turnaround" else None
     optimized = None
-    identity_reference_name = None
-    walk_reference_name = None
-    combat_reference_name = None
 
     def prompt_headers():
         return {"X-Generated-Prompt": quote(optimized, safe="")} if optimized is not None else {}
@@ -790,123 +839,48 @@ async def generate_images(request, views, asset_type="character"):
             optimized = await expand_prompt(client, prompt, system_prompt)
             comfy_url = get_comfy_url()
             checkpoint = await pick_checkpoint(client, comfy_url, workflow)
-            img2img_checkpoint = (
-                await pick_checkpoint(client, comfy_url, img2img_config[0])
-                if img2img_config else None
-            )
             seed = random.randint(0, 2**63 - 1)
-            used_seeds = {seed}
             images = {}
-            for view_index, (view, view_prompt) in enumerate(views.items()):
-                is_img2img = asset_type == "turnaround" and identity_reference_name is not None
-                reference_image_name = identity_reference_name
-                if view.startswith("walk_") and walk_reference_name:
-                    reference_image_name = walk_reference_name
-                elif view.startswith("combat_") and combat_reference_name:
-                    reference_image_name = combat_reference_name
-                if is_img2img:
-                    source_workflow, view_node_id, view_output_id = img2img_config
-                else:
-                    source_workflow, view_node_id, view_output_id = workflow, node_id, output_id
-                view_checkpoint = img2img_checkpoint if is_img2img else checkpoint
-                view_workflow = copy.deepcopy(source_workflow)
+            for view, view_prompt in views.items():
+                view_workflow = copy.deepcopy(workflow)
                 if asset_type == "background":
-                    final_prompt = ", ".join(
-                        part for part in (
-                            "pixel art, distant wide establishing shot, camera pulled far back, "
-                            "wide 16:9 horizontal game environment, deep perspective, small distant landmarks, "
-                            "horizon in upper half, broad flat level playable ground plane filling bottom third, "
-                            "clear unobstructed center stage, crisp pixel clusters, limited palette",
-                            optimized,
-                            "environment only, empty open ground for animation, no people, no characters, no creatures",
-                        ) if part
-                    )
-                    apply_background_resolution(view_workflow, view_checkpoint)
-                    apply_negative_prompt(
-                        view_workflow,
-                        request.negative_prompt,
-                        BACKGROUND_NEGATIVE_PROMPT,
-                    )
+                    final_prompt = ", ".join(part for part in (
+                        "pixel art, distant wide establishing shot, camera pulled far back, "
+                        "wide 16:9 horizontal game environment, deep perspective, small distant landmarks, "
+                        "horizon in upper half, broad flat level playable ground plane filling bottom third, "
+                        "clear unobstructed center stage, crisp pixel clusters, limited palette",
+                        optimized,
+                        "environment only, empty open ground for animation, no people, no characters, no creatures",
+                    ) if part)
+                    apply_background_resolution(view_workflow, checkpoint)
+                    apply_negative_prompt(view_workflow, request.negative_prompt, BACKGROUND_NEGATIVE_PROMPT)
                 else:
-                    final_prompt = ", ".join(
-                        part for part in (
-                            IMG2IMG_IDENTITY_PROMPT if asset_type == "turnaround" and reference_image_name else "",
-                            "pixel art, game asset character",
-                            optimized,
-                            "(solo character:1.4), (single character:1.4), (one full-body pose:1.3)",
-                            "the specified action and pose take priority over a neutral standing pose"
-                            if is_img2img else "",
-                            view_prompt,
-                            "centered portrait, isolated",
-                            sanitize_character_base_prompt(request.base_prompt),
-                            "opaque, solid pure white background, no transparency",
-                        ) if part
-                    )
-                    apply_checkpoint(view_workflow, view_checkpoint)
-                    negative_defaults = CHARACTER_NEGATIVE_PROMPT
-                    if is_img2img:
-                        negative_defaults = f"{negative_defaults}, {IMG2IMG_NEGATIVE_PROMPT}"
-                    apply_negative_prompt(view_workflow, request.negative_prompt, negative_defaults)
-                    if is_img2img:
-                        denoise = (
-                            0.84 if view in TURNAROUND_VIEWS
-                            else 0.9 if view.startswith("walk_")
-                            else 0.9
-                        )
-                        configure_img2img_reference(view_workflow, reference_image_name, denoise)
-                view_workflow[view_node_id]["inputs"]["text"] = final_prompt
-                if asset_type == "turnaround" and view_index:
-                    sampler_seed = random.randint(0, 2**63 - 1)
-                    while sampler_seed in used_seeds:
-                        sampler_seed = random.randint(0, 2**63 - 1)
-                    used_seeds.add(sampler_seed)
-                else:
-                    sampler_seed = seed
+                    final_prompt = ", ".join(part for part in (
+                        "pixel art, game asset character", optimized,
+                        "(solo character:1.4), (single character:1.4), (one full-body pose:1.3)",
+                        view_prompt, "centered portrait, isolated",
+                        sanitize_character_base_prompt(request.base_prompt),
+                        "opaque, solid pure white background, no transparency",
+                    ) if part)
+                    apply_checkpoint(view_workflow, checkpoint)
+                    apply_negative_prompt(view_workflow, request.negative_prompt)
+                view_workflow[node_id]["inputs"]["text"] = final_prompt
                 for node in view_workflow.values():
                     if isinstance(node, dict) and str(node.get("class_type", "")).startswith("KSampler"):
-                        node.setdefault("inputs", {})["seed"] = sampler_seed
-                data = await run_local_comfy(client, view_workflow, get_comfy_url(), view_output_id)
+                        node.setdefault("inputs", {})["seed"] = seed
+                data = await run_local_comfy(client, view_workflow, comfy_url, output_id)
                 try:
                     images[view] = normalize_png(data) if asset_type == "background" else extract_single_sprite(data)
                 except (UnidentifiedImageError, OSError, Image.DecompressionBombError) as exc:
                     raise HTTPException(502, "ComfyUI hat kein gültiges PNG zurückgegeben.") from exc
-                if asset_type == "turnaround" and view == "front":
-                    reference = make_white_reference(images[view])
-                    identity_reference_name = await upload_comfy_reference(client, reference, get_comfy_url())
-                    walk_reference_name = identity_reference_name
-                    combat_reference_name = identity_reference_name
-                elif asset_type == "turnaround" and view.startswith("walk_") and view != "walk_4":
-                    reference = make_white_reference(images[view])
-                    walk_reference_name = await upload_comfy_reference(client, reference, get_comfy_url())
-                elif asset_type == "turnaround" and view.startswith("combat_") and view != "combat_4":
-                    reference = make_white_reference(images[view])
-                    combat_reference_name = await upload_comfy_reference(client, reference, get_comfy_url())
             return optimized, images
     except HTTPException as exc:
-        if optimized is None:
-            raise
-        raise HTTPException(
-            exc.status_code,
-            exc.detail,
-            headers={**(exc.headers or {}), **prompt_headers()},
-        ) from exc
+        raise HTTPException(exc.status_code, exc.detail, headers={**(exc.headers or {}), **prompt_headers()}) from exc
     except httpx.TimeoutException as exc:
         raise HTTPException(504, "Zeitüberschreitung bei Ollama oder ComfyUI.", headers=prompt_headers()) from exc
     except httpx.HTTPStatusError as exc:
-        raise HTTPException(
-            502,
-            f"Dienstfehler ({exc.response.status_code}): {exc.response.text[:500]}",
-            headers=prompt_headers(),
-        ) from exc
+        raise HTTPException(502, f"Dienstfehler ({exc.response.status_code}): {exc.response.text[:500]}", headers=prompt_headers()) from exc
     except httpx.RequestError as exc:
-        raise HTTPException(
-            502,
-            f"Ollama oder ComfyUI ist nicht erreichbar: {exc}",
-            headers=prompt_headers(),
-        ) from exc
+        raise HTTPException(502, f"Ollama oder ComfyUI ist nicht erreichbar: {exc}", headers=prompt_headers()) from exc
     except (ValueError, KeyError, TypeError, AttributeError) as exc:
-        raise HTTPException(
-            502,
-            "Ungültige Antwort von Ollama oder ComfyUI.",
-            headers=prompt_headers(),
-        ) from exc
+        raise HTTPException(502, "Ungültige Antwort von Ollama oder ComfyUI.", headers=prompt_headers()) from exc

@@ -1,9 +1,9 @@
 # External runtime tools (install separately; these are not pip packages):
 # - Ollama with the gemma3:4b model
-# - ComfyUI with a compatible checkpoint in models/checkpoints
-# - ComfyUI core API nodes: LoadImage, VAEEncode, KSampler
-# - API workflows: workflow_api.json and workflow_img2img_api.json
-# No custom ComfyUI nodes are required.
+# - ComfyUI with an SDXL checkpoint (Pixel Art Diffusion II)
+# - ComfyUI_IPAdapter_plus custom nodes, CLIP ViT-H, IPAdapter Plus SDXL, OpenPose SDXL
+# - Run setup_sprite_models.py --comfy-root <ComfyUI base directory>, then restart ComfyUI
+# - Active workflows: workflow_api.json and workflow_sprites_api.json
 Flask>=3.0,<4.0
 gunicorn>=23.0,<24.0
 fastapi>=0.115,<1.0

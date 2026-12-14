@@ -158,66 +158,10 @@ class PipelineTests(unittest.TestCase):
         self.assertIn("single rear view", back["6"]["inputs"]["text"])
         self.assertEqual(front["3"]["inputs"]["seed"], back["3"]["inputs"]["seed"])
 
-    def test_generate_turnaround_returns_four_consistent_directions(self):
-        response = self.run_pipeline(
-            self.handler,
-            path="/generate-turnaround",
-            role="Der Comic Relief",
-        )
-        self.assertEqual(response.status_code, 200)
-        payload = response.json()
-        self.assertEqual(payload["ollama_prompt"], "pixel art sword")
-        self.assertEqual(
-            set(payload) - {"ollama_prompt"},
-            {"front", "back", "left", "right", "walk_frames", "combat_frames"},
-        )
-        self.assertEqual(len(payload["walk_frames"]), 4)
-        self.assertEqual(len(payload["combat_frames"]), 4)
-        self.assertEqual(len(self.queued_workflows), 12)
-        self.assertEqual(len(self.uploaded_references), 7)
-        reference_filenames = [
-            re.search(rb'filename="([^"]+)"', body).group(1)
-            for body in self.uploaded_references
-        ]
-        self.assertEqual(len(set(reference_filenames)), 7)
-        prompts = [workflow["6"]["inputs"]["text"] for workflow in self.queued_workflows]
-        self.assertIn("single front view", prompts[0])
-        self.assertIn("single rear view", prompts[1])
-        self.assertIn("single left-facing side profile", prompts[2])
-        self.assertIn("single right-facing side profile", prompts[3])
-        self.assertIn("exaggerated walk-cycle contact pose", prompts[4])
-        self.assertIn("alone posing overconfidently facing right", prompts[8])
-        self.assertNotIn(backend.IMG2IMG_IDENTITY_PROMPT, prompts[0])
-        first_node_types = [node["class_type"] for node in self.queued_workflows[0].values()]
-        self.assertNotIn("LoadImage", first_node_types)
-        expected_references = [
-            "reference-1.png", "reference-1.png", "reference-1.png", "reference-1.png",
-            "reference-2.png", "reference-3.png", "reference-4.png",
-            "reference-1.png", "reference-5.png", "reference-6.png", "reference-7.png",
-        ]
-        for index, workflow in enumerate(self.queued_workflows[1:], 1):
-            self.assertEqual(set(workflow), {"3", "6", "15", "17", "18", "19", "20", "21", "22"})
-            self.assertIn("LoadImage", [node["class_type"] for node in workflow.values()])
-            self.assertIn("VAEEncode", [node["class_type"] for node in workflow.values()])
-            self.assertEqual(workflow["20"]["inputs"]["image"], expected_references[index - 1])
-            self.assertEqual(workflow["21"]["inputs"]["pixels"], ["20", 0])
-            sampler = next(node for node in workflow.values() if node["class_type"] == "KSampler")
-            self.assertEqual(sampler["inputs"]["latent_image"], ["21", 0])
-            expected_denoise = 0.84 if index < 4 else 0.9
-            self.assertEqual(sampler["inputs"]["denoise"], expected_denoise)
-            self.assertGreaterEqual(sampler["inputs"]["steps"], 40)
-            self.assertGreaterEqual(sampler["inputs"]["cfg"], 8)
-            self.assertIn(backend.IMG2IMG_IDENTITY_PROMPT, workflow["6"]["inputs"]["text"])
-            self.assertIn("clearly different pose", workflow["6"]["inputs"]["text"])
-            self.assertIn("same pose as reference", workflow["15"]["inputs"]["text"])
-            self.assertIn("(other characters:1.6)", workflow["15"]["inputs"]["text"])
-        seeds = [workflow["3"]["inputs"]["seed"] for workflow in self.queued_workflows]
-        self.assertEqual(len(set(seeds)), 12)
-
     def test_character_prompt_forces_white_background_even_if_settings_conflict(self):
         response = self.run_pipeline(
             self.handler,
-            path="/generate-turnaround",
+            path="/generate",
             base_prompt="isolated, centered, no background, transparent background",
         )
         self.assertEqual(response.status_code, 200)
@@ -297,9 +241,10 @@ class PipelineTests(unittest.TestCase):
         with patch.dict(os.environ, {
             "COMFY_IMG2IMG_WORKFLOW": os.path.join(self.directory.name, "missing_img2img.json"),
         }):
-            response = self.client.post("/generate-turnaround", json={"prompt": "sword"})
-        self.assertEqual(response.status_code, 503)
-        self.assertIn("missing_img2img.json", response.json()["detail"])
+            with self.assertRaises(backend.HTTPException) as raised:
+                backend.load_workflow(img2img=True)
+        self.assertEqual(raised.exception.status_code, 503)
+        self.assertIn("missing_img2img.json", raised.exception.detail)
 
     def test_nodes_are_detected_without_configuration(self):
         workflow = {
@@ -318,7 +263,7 @@ class PipelineTests(unittest.TestCase):
         backend.validate_img2img_workflow(workflow)
         self.assertEqual(
             backend.workflow_checkpoint(workflow),
-            "pixelartspritediffusion.safetensors",
+            "Pixel Art Diffusion II.safetensors",
         )
 
     def test_checked_in_text_to_image_workflow_uses_pixelart_sprite_diffusion(self):
@@ -327,14 +272,14 @@ class PipelineTests(unittest.TestCase):
             workflow = json.load(file)
         self.assertEqual(
             backend.workflow_checkpoint(workflow),
-            "pixelartspritediffusion.safetensors",
+            "Pixel Art Diffusion II.safetensors",
         )
 
     def test_runtime_prefers_workflow_checkpoint_without_environment_override(self):
         with patch.dict(os.environ, {"COMFY_CHECKPOINT": ""}):
             response = self.run_pipeline(
                 self.handler,
-                path="/generate-turnaround",
+                path="/generate",
                 role="Der Held",
             )
         self.assertEqual(response.status_code, 200)
@@ -374,6 +319,7 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(data, {
             "backend": True, "image_api": "local", "llm_api": "ollama",
             "ollama": False, "comfyui": False, "workflow": True, "img2img_workflow": True,
+            "sprite_pipeline": {"ready": False, "missing": ["ComfyUI ist nicht erreichbar."]},
         })
 
     def test_private_network_preflight_is_allowed(self):
@@ -567,11 +513,17 @@ class PipelineTests(unittest.TestCase):
         self.assertIn("gültiges PNG", response.json()["detail"])
 
     def test_status_reports_reachable_ollama(self):
+        from sprite_pipeline import MODEL_FILES, load_sprite_workflow
+        info = {node["class_type"]: {} for node in load_sprite_workflow().values()}
+        for spec in MODEL_FILES.values():
+            info[spec["node"]] = {"input": {"required": {spec["input"]: [[spec["name"]]]}}}
         def handler(request):
             if request.url.path == "/api/tags":
                 return httpx.Response(200, json={"models": [{"name": "gemma3:4b"}]})
             if request.url.path == "/system_stats":
                 return httpx.Response(200, json={})
+            if request.url.path == "/object_info":
+                return httpx.Response(200, json=info)
             raise AssertionError(str(request.url))
 
         original_client = httpx.AsyncClient
@@ -583,6 +535,7 @@ class PipelineTests(unittest.TestCase):
             "ollama": True, "comfyui": True,
             "checkpoint": "test-checkpoint.safetensors", "workflow": True,
             "img2img_workflow": True,
+            "sprite_pipeline": {"ready": True, "missing": []},
         })
 
     def test_health_and_cors(self):

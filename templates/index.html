@@ -20,7 +20,7 @@
       <a class="home-button" href="{{ url_for('home') }}" aria-label="Neuer Arbeitsbereich" title="Neuer Arbeitsbereich">
         {{ icon('box') }}
       </a>
-      <div class="brand"><strong>ASSET<span>FORGE</span></strong><small>CREATIVE WORKSPACE</small></div>
+      <div class="brand"><strong>ASSET<span>FORGE</span></strong><small>CREATIVEWORKSPACE</small></div>
       <button class="icon-button theme-toggle mobile-theme-toggle" type="button" aria-label="Dark Mode aktivieren" title="Dark Mode aktivieren">
         <span class="icon theme-icon-moon" aria-hidden="true" style="--icon-url: url('{{ url_for('static', filename='svg/moon.svg') }}')"></span>
         <span class="icon theme-icon-sun" aria-hidden="true" style="--icon-url: url('{{ url_for('static', filename='svg/sun.svg') }}')"></span>
@@ -88,7 +88,7 @@
               <button id="character-submit" class="generate-button" type="submit">{{ icon('palette') }} <span id="character-submit-label">Rolle übernehmen, generieren und weiter</span> <span aria-hidden="true">→</span></button>
               <p id="character-form-status" role="status" aria-live="polite"></p>
             </form>
-            <div class="pipeline-info"><span class="pipeline-symbol" aria-hidden="true">✦</span><div><strong>Richtungen und Animationen</strong><p>Front, Rücken und Profile plus vier Frames für Schritt- und Kampfanimation. Nur das erste Frontsprite wird neu gezeichnet; die übrigen 11 Frames entstehen per Image-to-Image.</p></div></div>
+            <div class="pipeline-info"><span class="pipeline-symbol" aria-hidden="true">✦</span><div><strong>Eine Figur, passende Laufbilder</strong><p>Es entstehen eine Seitenansicht nach rechts und vier Laufbilder. Die Seitenansicht dient als gemeinsame Bildreferenz, feste Körperposen steuern die Schritte.</p></div></div>
           </div>
         </section>
 
@@ -107,7 +107,7 @@
       </div>
       <section id="characters-complete" class="animation-section" aria-labelledby="animation-title" hidden>
         <h3 id="animation-title">Animation erstellen</h3>
-        <p>Der Held besiegt den Schurken, der Sidekick hilft und der Comic Relief sorgt für einen Slapstick-Sturz.</p>
+        <p>Die Figuren laufen von links nach rechts. Ollama schreibt ihren Dialog aus deinen Stichwörtern. Jede Zeile wartet auf deine Bestätigung.</p>
         <div id="background-result" class="background-result" hidden>
           <div class="character-card-heading">
             <h4>Generierter Hintergrund</h4>
@@ -119,10 +119,19 @@
             <pre id="background-generated-prompt"></pre>
           </details>
         </div>
-        <button id="generate-animation" class="generate-button" type="button" disabled>Jetzt Animation generieren</button>
+        <label for="dialogue-keywords">Stichwörter für den Dialog</label>
+        <textarea id="dialogue-keywords" maxlength="2000" rows="3" placeholder="Zum Beispiel: verlorener Schatz, Streit über den Weg, lustige Versöhnung"></textarea>
+        <button id="generate-animation" class="generate-button" type="button" disabled>Dialog generieren und Szene starten</button>
         <p id="animation-status" class="character-status" role="status" aria-live="polite"></p>
         <div id="animation-output" class="animation-output" hidden>
-          <canvas id="story-animation" width="960" height="540" role="img" aria-label="Kampfszene mit Dialogboxen: Der Held besiegt mit Hilfe des Sidekicks den Schurken; der Comic Relief stolpert."></canvas>
+          <canvas id="story-animation" width="960" height="540" role="img" aria-label="Figuren laufen von links nach rechts und führen einen Dialog"></canvas>
+          <div class="scene-dialogue" aria-live="polite" aria-atomic="true">
+            <div class="scene-dialogue-accessible">
+              <strong id="dialogue-speaker"></strong>
+              <p id="dialogue-text"></p>
+            </div>
+            <button id="dialogue-next" class="character-remove" type="button">Weiter (Enter / Leertaste)</button>
+          </div>
           <button id="replay-animation" class="character-remove" type="button">Animation erneut abspielen</button>
         </div>
       </section>
