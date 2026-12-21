@@ -49,6 +49,7 @@ let dialogueFinished = false;
 let animationFrameId = null;
 let animationGenerating = false;
 let animationSprites = null;
+let preparedAnimationScene = null;
 let backgroundAsset = null;
 let backgroundPrompt = "";
 let backgroundPreviewUrl = null;
@@ -175,12 +176,11 @@ function setCharacterStatus(element, message, error = false) {
 function getGenerationSettings() {
   const settings = JSON.parse(localStorage.getItem("asset-generator.settings.v1") || "{}");
   if (!settings || typeof settings !== "object" || Array.isArray(settings) ||
-      (settings.backendUrl !== undefined && typeof settings.backendUrl !== "string") ||
       (settings.basePrompt !== undefined && typeof settings.basePrompt !== "string") ||
       (settings.negativePrompt !== undefined && typeof settings.negativePrompt !== "string")) {
     throw new Error("Die gespeicherten Einstellungen sind ungültig.");
   }
-  const base = new URL(settings.backendUrl || defaultBackendUrl());
+  const base = new URL(defaultBackendUrl());
   if (!["http:", "https:"].includes(base.protocol) || base.username || base.password || base.search || base.hash) {
     throw new Error("Die Backend-URL ist ungültig.");
   }
@@ -320,6 +320,21 @@ async function prepareAnimationSprites() {
     return [role, Object.fromEntries(views)];
   }));
   return Object.fromEntries(entries);
+}
+
+async function prepareAnimationScene() {
+  const cast = characterRoles.map(characterByRole);
+  const characterAssets = cast.map((character) => character?.assets);
+  if (preparedAnimationScene?.backgroundAsset === backgroundAsset &&
+      preparedAnimationScene.characterAssets.every((assets, index) => assets === characterAssets[index])) {
+    return preparedAnimationScene;
+  }
+  const [characters, background] = await Promise.all([
+    prepareAnimationSprites(),
+    loadImageFromBlob(backgroundAsset),
+  ]);
+  preparedAnimationScene = { backgroundAsset, characterAssets, characters, background };
+  return preparedAnimationScene;
 }
 
 function loopingAnimationFrame(sprites, sequence, time) {
@@ -517,11 +532,8 @@ async function generateStoryAnimation() {
         return { character, text };
       });
     }).then((lines) => ({ lines }), (error) => ({ error }));
-    const [charactersSprites, background] = await Promise.all([
-      prepareAnimationSprites(),
-      loadImageFromBlob(backgroundAsset),
-    ]);
-    animationSprites = { characters: charactersSprites, background, dialogue: [] };
+    const scene = await prepareAnimationScene();
+    animationSprites = { characters: scene.characters, background: scene.background, dialogue: [] };
     animationOutput.hidden = false;
     playStoryAnimation(animationSprites);
     setCharacterStatus(animationStatus, "Die Figuren laufen bereits. Ollama erstellt noch den Dialog …");

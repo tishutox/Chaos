@@ -27,13 +27,24 @@ class RouteTests(unittest.TestCase):
     def test_settings_page_and_script_are_available(self):
         response = self.client.get("/settings")
         self.assertEqual(response.status_code, 200)
+        self.assertIn(b'<meta name="backend-url"', response.data)
         for field in (
-            b'backendUrl',
             b'basePrompt',
             b'negativePrompt',
             b'id="settings-form"',
         ):
             self.assertIn(field, response.data)
+        for removed_setting in (
+            b'id="storage-usage"',
+            b'id="export-workspace"',
+            b'id="import-workspace"',
+            b'id="clear-assets"',
+            b'Lokale Daten',
+            b'id="backend-url"',
+            b'id="test-connection"',
+            b'Backend-Verbindung',
+        ):
+            self.assertNotIn(removed_setting, response.data)
         script = self.client.get("/static/settings.js")
         self.assertEqual(script.status_code, 200)
         script.close()
