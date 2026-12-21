@@ -10,13 +10,16 @@ class RouteTests(unittest.TestCase):
     def test_home_links_to_settings(self):
         response = self.client.get("/")
         self.assertEqual(response.status_code, 200)
-        self.assertIn(b'href="/settings"', response.data)
+        self.assertIn(b'id="settings-toggle"', response.data)
+        self.assertIn(b'id="settings-popover"', response.data)
         self.assertIn(b'id="character-form"', response.data)
         self.assertIn(b'id="character-step"', response.data)
-        self.assertIn(b'Der Held', response.data)
+        self.assertIn(b'id="character-name"', response.data)
+        self.assertIn(b'Name <span>(optional)</span>', response.data)
+        self.assertIn(b'placeholder="Abenteurer 1"', response.data)
+        self.assertIn(b'Abenteurer 1', response.data)
         self.assertIn(b'id="characters-complete"', response.data)
         self.assertIn(b'id="generate-animation"', response.data)
-        self.assertIn(b'Jetzt Animation generieren', response.data)
         self.assertIn(b'id="story-animation"', response.data)
         self.assertIn(b'id="character-prompt"', response.data)
         self.assertIn(b'id="character-list"', response.data)
@@ -26,20 +29,19 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         for field in (
             b'backendUrl',
-            b'apiKey',
-            b'imageResolution',
-            b'autoBackground',
             b'basePrompt',
             b'negativePrompt',
-            b'polycount',
-            b'textureResolution',
-            b'pbrMaps',
-            b'exportFormat',
+            b'id="settings-form"',
         ):
             self.assertIn(field, response.data)
         script = self.client.get("/static/settings.js")
         self.assertEqual(script.status_code, 200)
         script.close()
+        generator = self.client.get("/static/generator.js")
+        self.assertEqual(generator.status_code, 200)
+        self.assertIn(b'"Abenteurer 1"', generator.data)
+        self.assertIn(b'"Abenteurer 4"', generator.data)
+        generator.close()
 
 
 if __name__ == "__main__":

@@ -59,6 +59,10 @@
                 <textarea id="character-prompt" maxlength="2000" rows="4" required placeholder="Zum Beispiel: mutig, trägt einen roten Umhang und ein altes Schwert"></textarea>
                 <span class="icon resize-handle" aria-hidden="true" style="--icon-url: url('{{ url_for('static', filename='svg/handle-bottom-right.svg') }}')"></span>
               </div>
+              <div id="character-name-field">
+                <label for="character-name">Name <span>(optional)</span></label>
+                <input id="character-name" type="text" maxlength="80" autocomplete="off" placeholder="Abenteurer 1">
+              </div>
               <p id="character-field-note" class="field-note">Erstelle Abenteurer 1 bis 4. Aussehen und Persönlichkeit bestimmst du.</p>
               <button id="character-submit" class="generate-button" type="submit">{{ icon('palette') }} <span id="character-submit-label">Abenteurer generieren und weiter</span> <span aria-hidden="true">→</span></button>
               <p id="character-form-status" role="status" aria-live="polite"></p>

@@ -12,6 +12,8 @@ function defaultBackendUrl() {
 const characterForm = document.querySelector("#character-form");
 const characterFormStatus = document.querySelector("#character-form-status");
 const characterPromptInput = document.querySelector("#character-prompt");
+const characterNameInput = document.querySelector("#character-name");
+const characterNameField = document.querySelector("#character-name-field");
 const characterPromptLabel = document.querySelector("#character-prompt-label");
 const characterStep = document.querySelector("#character-step");
 const characterFieldNote = document.querySelector("#character-field-note");
@@ -91,7 +93,7 @@ if (textareaWrap && resizeHandle && promptTextarea) {
   resizeHandle.addEventListener("pointercancel", endDrag);
 }
 
-function saveAssets(assets) {
+function writeAssets(write) {
   return new Promise((resolve, reject) => {
     const request = indexedDB.open("asset-generator", 1);
     request.onupgradeneeded = () => request.result.createObjectStore("assets", { keyPath: "id" });
@@ -101,22 +103,8 @@ function saveAssets(assets) {
       const db = request.result;
       try {
         const transaction = db.transaction("assets", "readwrite");
-        const ids = assets.map(() => crypto.randomUUID());
-        const records = assets.map((asset, index) => ({
-          id: ids[index],
-          kind: asset.kind ?? "2d",
-          name: asset.name,
-          characterId: asset.characterId,
-          view: asset.view,
-          prompt: asset.prompt,
-          generatedPrompt: asset.generatedPrompt,
-          createdAt: new Date().toISOString(),
-          linkedAssetId: ids.length > 1 ? ids[(index + 1) % ids.length] : null,
-          data: asset.blob,
-        }));
-        const store = transaction.objectStore("assets");
-        records.forEach((record) => store.add(record));
-        transaction.oncomplete = () => { db.close(); resolve(ids); };
+        const result = write(transaction.objectStore("assets"));
+        transaction.oncomplete = () => { db.close(); resolve(result); };
         transaction.onabort = transaction.onerror = () => {
           db.close();
           reject(transaction.error || new Error("Asset konnte nicht gespeichert werden."));
@@ -126,6 +114,41 @@ function saveAssets(assets) {
         reject(error);
       }
     };
+  });
+}
+
+function saveAssets(assets) {
+  return writeAssets((store) => {
+    const ids = assets.map(() => crypto.randomUUID());
+    assets.forEach((asset, index) => store.add({
+      id: ids[index],
+      kind: asset.kind ?? "2d",
+      name: asset.name,
+      characterId: asset.characterId,
+      view: asset.view,
+      prompt: asset.prompt,
+      generatedPrompt: asset.generatedPrompt,
+      createdAt: new Date().toISOString(),
+      linkedAssetId: ids.length > 1 ? ids[(index + 1) % ids.length] : null,
+      data: asset.blob,
+    }));
+    return ids;
+  });
+}
+
+function renameSavedSprites(card, character) {
+  if (!card.dataset.rightAssetId) return;
+  return writeAssets((store) => {
+    for (const [view, label] of characterSpriteViews) {
+      const read = store.get(card.dataset[`${view}AssetId`]);
+      read.onsuccess = () => {
+        const asset = read.result;
+        if (asset?.characterId === character.id) {
+          asset.name = `${character.name} - ${label}`;
+          store.put(asset);
+        }
+      };
+    }
   });
 }
 
@@ -164,14 +187,19 @@ function getGenerationSettings() {
   return { settings, backendUrl: base.href.replace(/\/+$/, "") };
 }
 
+// A party slot stays fixed even if the player changes the display name.
+function characterByRole(role) {
+  return characters.find((character) => character.role === role);
+}
+
 function getNextCharacterRole() {
-  return characterRoles.find((role) => !characters.some((character) => character.name === role));
+  return characterRoles.find((role) => !characterByRole(role));
 }
 
 function updateAnimationAvailability() {
-  const allRolesEntered = characterRoles.every((role) => characters.some((character) => character.name === role));
+  const allRolesEntered = characterRoles.every(characterByRole);
   const allSpritesReady = allRolesEntered && backgroundAsset instanceof Blob && characterRoles.every((role) => {
-    const character = characters.find((item) => item.name === role);
+    const character = characterByRole(role);
     return characterSpriteViews.every(([view]) => character.assets?.[view] instanceof Blob);
   });
   generateAnimationButton.disabled = !allSpritesReady || animationGenerating || backgroundGenerating;
@@ -192,6 +220,17 @@ function updateAnimationAvailability() {
   }
 }
 
+function updatePartySteps(nextRole) {
+  document.querySelectorAll(".party li").forEach((item, i) => {
+    const current = characterRoles[i] === nextRole;
+    const character = characterByRole(characterRoles[i]);
+    item.classList.toggle("entered", Boolean(character));
+    item.setAttribute("aria-current", current ? "step" : "false");
+    item.title = character?.name ?? characterRoles[i];
+    item.setAttribute("aria-label", item.title + (character ? " angelegt" : current ? " an der Reihe" : ""));
+  });
+}
+
 function updateCharacterFlow() {
   const nextRole = getNextCharacterRole();
   charactersPlaceholder.hidden = characters.length > 0;
@@ -199,15 +238,12 @@ function updateCharacterFlow() {
   charactersComplete.hidden = !backgroundAsset;
   document.querySelector("#scene-placeholder").hidden = Boolean(backgroundAsset);
   document.querySelector("#party-complete").hidden = !characterForm.hidden;
-  document.querySelectorAll(".party li").forEach((item, i) => {
-    const current = characterRoles[i] === nextRole;
-    const entered = characters.some(c => c.name === characterRoles[i]);
-    item.classList.toggle("entered", entered);
-    item.setAttribute("aria-current", current ? "step" : "false");
-    item.setAttribute("aria-label", characterRoles[i] + (entered ? " angelegt" : current ? " an der Reihe" : ""));
-  });
+  updatePartySteps(nextRole);
+  characterNameField.hidden = !nextRole;
+  characterNameInput.disabled = !nextRole;
   if (nextRole) {
     characterStep.textContent = nextRole;
+    characterNameInput.placeholder = nextRole;
     characterPromptLabel.textContent = "Wie sieht die Figur aus?";
     characterPromptInput.placeholder = "Eine Waldläuferin mit kupferrotem Haar, grünem Mantel und einem Bogen …";
     characterFieldNote.textContent = "Pro Figur entstehen eine Seitenansicht und vier Laufbilder.";
@@ -251,7 +287,7 @@ function loadImageFromBlob(blob) {
   });
 }
 
-async function loadCroppedSprite(blob) {
+async function loadAnimationSprite(blob) {
   const image = await loadImageFromBlob(blob);
   const source = document.createElement("canvas");
   source.width = image.naturalWidth;
@@ -260,40 +296,26 @@ async function loadCroppedSprite(blob) {
   if (!sourceContext) throw new Error("Canvas-Kontext konnte nicht erstellt werden.");
   sourceContext.drawImage(image, 0, 0);
   const pixels = sourceContext.getImageData(0, 0, source.width, source.height).data;
-  let left = source.width;
-  let top = source.height;
-  let right = -1;
-  let bottom = -1;
-  for (let y = 0; y < source.height; y += 1) {
-    for (let x = 0; x < source.width; x += 1) {
-      if (pixels[((y * source.width) + x) * 4 + 3] > 8) {
-        left = Math.min(left, x);
-        top = Math.min(top, y);
-        right = Math.max(right, x);
-        bottom = Math.max(bottom, y);
-      }
+  // Keep the shared frame scale and horizontal registration. Only the
+  // transparent padding below the planted foot varies from pose to pose.
+  for (let alpha = pixels.length - 1; alpha >= 0; alpha -= 4) {
+    if (pixels[alpha] >= 128) {
+      const bottom = Math.floor(alpha / (source.width * 4)) + 1;
+      return { image, baseline: bottom / source.height };
     }
   }
-  if (right < left || bottom < top) throw new Error("Sprite ist vollständig transparent.");
-  const sprite = document.createElement("canvas");
-  sprite.width = right - left + 1;
-  sprite.height = bottom - top + 1;
-  const spriteContext = sprite.getContext("2d");
-  if (!spriteContext) throw new Error("Sprite-Canvas konnte nicht erstellt werden.");
-  spriteContext.imageSmoothingEnabled = false;
-  spriteContext.drawImage(source, left, top, sprite.width, sprite.height, 0, 0, sprite.width, sprite.height);
-  return sprite;
+  throw new Error("Sprite ist vollständig transparent.");
 }
 
 async function prepareAnimationSprites() {
   const entries = await Promise.all(characterRoles.map(async (role) => {
-    const character = characters.find((item) => item.name === role);
+    const character = characterByRole(role);
     if (!character || !characterSpriteViews.every(([view]) => character.assets?.[view] instanceof Blob)) {
       throw new Error(`Seitenansicht oder Laufbilder für ${role} fehlen.`);
     }
-    const views = await Promise.all(characterSpriteViews.map(async ([view]) => [
+    const views = await Promise.all(walkFrames.map(async ([view]) => [
       view,
-      await loadImageFromBlob(character.assets[view]),
+      await loadAnimationSprite(character.assets[view]),
     ]));
     return [role, Object.fromEntries(views)];
   }));
@@ -317,28 +339,23 @@ function drawAnimationBackdrop(context, image) {
   context.fillRect(0, 0, animationCanvas.width, 78);
 }
 
-function drawGroundShadow(context, sprite, x, ground, height) {
-  const width = height * (sprite.width / sprite.height);
+function drawGroundShadow(context, x, ground, width, height) {
   context.fillStyle = "rgba(24, 28, 32, .24)";
   context.beginPath();
   context.ellipse(x, ground - 2, Math.max(12, width * 0.24), Math.max(3, height * 0.025), 0, 0, Math.PI * 2);
   context.fill();
 }
 
-function drawAnimationSprite(context, sprite, x, ground, height, rotation = 0, flipX = false) {
-  const width = height * (sprite.width / sprite.height);
-  context.save();
-  context.translate(x, ground - (height / 2));
-  context.rotate(rotation);
-  context.scale(flipX ? -1 : 1, 1);
+function drawAnimationSprite(context, { image, baseline }, x, ground, height) {
+  const width = height * (image.naturalWidth / image.naturalHeight);
+  drawGroundShadow(context, x, ground, width, height);
   context.imageSmoothingEnabled = false;
-  context.drawImage(sprite, -width / 2, -height / 2, width, height);
-  context.restore();
+  context.drawImage(image, x - width / 2, Math.round(ground - baseline * height), width, height);
 }
 
 function updateDialogue() {
   const entry = animationSprites?.dialogue[dialogueIndex];
-  dialogueSpeaker.textContent = entry?.speaker || "";
+  dialogueSpeaker.textContent = entry?.character.name || "";
   dialogueText.textContent = entry?.text || "";
   dialogueNext.textContent = dialogueFinished ? "Dialog beendet." : !entry ? "Dialog wird vorbereitet …" : dialogueIndex === animationSprites.dialogue.length - 1 ? "Leertaste zum Beenden des Dialogs" : "Leertaste für weiter";
 }
@@ -362,10 +379,11 @@ document.addEventListener("keydown", (event) => {
 
 function drawSpeechBubble(context, entry, speakerX) {
   const width = 340;
-  const padding = 18;
+  const padding = 16;
   const lineHeight = 24;
+  const dialogueFont = '700 18px "LINE Seed JP", sans-serif';
   context.save();
-  context.font = "18px sans-serif";
+  context.font = dialogueFont;
   // Wrap by character as well as by word so long words stay inside the bubble.
   const lines = [];
   let line = "";
@@ -386,7 +404,8 @@ function drawSpeechBubble(context, entry, speakerX) {
     }
   }
   if (line) lines.push(line);
-  const height = 58 + lines.length * lineHeight;
+  const textTop = padding + 24;
+  const height = textTop + lines.length * lineHeight + padding;
   const x = Math.max(12, Math.min(animationCanvas.width - width - 12, speakerX - width / 2));
   const y = Math.max(12, 240 - height);
   const tipX = Math.max(24, Math.min(animationCanvas.width - 24, speakerX));
@@ -413,10 +432,10 @@ function drawSpeechBubble(context, entry, speakerX) {
   context.fillStyle = "#283344";
   context.textAlign = "left";
   context.textBaseline = "top";
-  context.font = "bold 17px sans-serif";
-  context.fillText(entry.speaker, x + padding, y + 14, width - padding * 2);
-  context.font = "18px sans-serif";
-  lines.forEach((text, index) => context.fillText(text, x + padding, y + 42 + index * lineHeight));
+  context.font = '800 17px "LINE Seed JP", sans-serif';
+  context.fillText(entry.character.name, x + padding, y + padding, width - padding * 2);
+  context.font = dialogueFont;
+  lines.forEach((text, index) => context.fillText(text, x + padding, y + textTop + index * lineHeight));
   context.restore();
 }
 
@@ -428,16 +447,15 @@ function drawStoryFrame(sprites, time) {
   // Keep the entire group visible for most of each crossing. While the user
   // reads, the walk loops without advancing or replacing the current dialogue.
   const travel = (600 + time * 48) % (animationCanvas.width + 720);
+  const ground = animationCanvas.height * (500 / 540);
   for (const [index, role] of characterRoles.entries()) {
     const sprite = loopingAnimationFrame(sprites.characters[role], "walk", time);
     const x = travel - 160 - index * 145;
-    const ground = animationCanvas.height * (500 / 540);
-    drawGroundShadow(context, sprite, x, ground, 300);
     drawAnimationSprite(context, sprite, x, ground, 300);
   }
   const entry = sprites.dialogue[dialogueIndex];
   if (entry && !dialogueFinished) {
-    const speakerIndex = characterRoles.indexOf(entry.speaker);
+    const speakerIndex = characterRoles.indexOf(entry.character.role);
     drawSpeechBubble(context, entry, travel - 160 - speakerIndex * 145);
   }
 }
@@ -475,17 +493,29 @@ async function generateStoryAnimation() {
   setCharacterStatus(animationStatus, "Ollama schreibt den Dialog. Die Laufanimation wird vorbereitet.");
   try {
     const { backendUrl } = getGenerationSettings();
+    // Keep a snapshot of the names sent to Ollama. Even if a name changes
+    // mid-request, the returned lines still belong to the same character.
+    const cast = characterRoles.map(characterByRole);
+    const names = cast.map((character) => character.name);
+    const duplicates = new Set(names).size !== names.length;
+    const speakers = cast.map(({ name, prompt }, index) => ({
+      name: duplicates ? `${index + 1}. ${Array.from(name).slice(0, 77).join("")}` : name,
+      description: prompt,
+    }));
     const dialogueRequest = fetch(`${backendUrl}/generate-dialogue`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       credentials: "omit",
-      body: JSON.stringify({ keywords: dialogueKeywords.value.trim(),
-        characters: characters.map(({ name, prompt }) => ({ name, description: prompt })) }),
+      body: JSON.stringify({ keywords: dialogueKeywords.value.trim(), characters: speakers }),
     }).then(async (response) => {
       const dialogue = await response.json();
       if (!response.ok) throw new Error(typeof dialogue.detail === "string" ? dialogue.detail : "Dialog konnte nicht erstellt werden.");
       if (!Array.isArray(dialogue.lines) || !dialogue.lines.length) throw new Error("Ollama hat keinen Dialog geliefert.");
-      return dialogue.lines;
+      return dialogue.lines.map(({ speaker, text }) => {
+        const character = cast[speakers.findIndex(({ name }) => name === speaker)];
+        if (!character) throw new Error("Unbekannter Sprecher im Dialog.");
+        return { character, text };
+      });
     }).then((lines) => ({ lines }), (error) => ({ error }));
     const [charactersSprites, background] = await Promise.all([
       prepareAnimationSprites(),
@@ -520,8 +550,14 @@ function createCharacterCard(character) {
 
   const heading = document.createElement("div");
   heading.className = "character-card-heading";
-  const title = document.createElement("h3");
-  title.textContent = character.name;
+  const nameInput = document.createElement("input");
+  nameInput.type = "text";
+  nameInput.className = "character-card-name";
+  nameInput.maxLength = characterNameInput.maxLength;
+  nameInput.placeholder = character.role;
+  nameInput.autocomplete = "off";
+  nameInput.title = "Namen ändern";
+  nameInput.setAttribute("aria-label", `Name von ${character.role} ändern`);
   const removeButton = document.createElement("button");
   removeButton.className = "character-remove";
   removeButton.type = "button";
@@ -538,7 +574,7 @@ function createCharacterCard(character) {
     const nextRole = getNextCharacterRole();
     if (nextRole) setCharacterStatus(characterFormStatus, `${nextRole} ist wieder an der Reihe.`);
   });
-  heading.append(title, removeButton);
+  heading.append(nameInput, removeButton);
 
   const promptLabel = document.createElement("label");
   promptLabel.textContent = "Beschreibung / Prompt";
@@ -585,10 +621,8 @@ function createCharacterCard(character) {
     const viewTitle = document.createElement("strong");
     viewTitle.textContent = label;
     const image = document.createElement("img");
-    image.alt = `${character.name} – ${label}`;
     const download = document.createElement("a");
     download.className = "character-download";
-    download.download = safeFileName(character.name, view);
     download.textContent = "PNG herunterladen";
     viewPanel.append(viewTitle, image, download);
     result.append(viewPanel);
@@ -613,10 +647,8 @@ function createCharacterCard(character) {
       const frameTitle = document.createElement("strong");
       frameTitle.textContent = label;
       const image = document.createElement("img");
-      image.alt = `${character.name} – ${titleText} ${label}`;
       const download = document.createElement("a");
       download.className = "character-download";
-      download.download = safeFileName(character.name, view);
       download.textContent = "PNG herunterladen";
       framePanel.append(frameTitle, image, download);
       frameGrid.append(framePanel);
@@ -625,6 +657,35 @@ function createCharacterCard(character) {
     details.append(summary, frameGrid);
     sequenceResults.append(details);
   }
+
+  function displayName() {
+    nameInput.value = character.name;
+    card.setAttribute("aria-label", character.name);
+    for (const [view, label] of characterSpriteViews) {
+      viewResults[view].image.alt = `${character.name} – ${label}`;
+      viewResults[view].download.download = safeFileName(character.name, view);
+    }
+  }
+  displayName();
+  nameInput.addEventListener("keydown", (event) => {
+    if (event.isComposing) return;
+    if (event.key === "Escape") nameInput.value = character.name;
+    if (event.key === "Enter" || event.key === "Escape") nameInput.blur();
+  });
+  nameInput.addEventListener("change", async () => {
+    const name = nameInput.value.trim() || character.role;
+    nameInput.value = name;
+    if (name === character.name) return;
+    character.name = name;
+    displayName();
+    updatePartySteps(getNextCharacterRole());
+    if (animationSprites) updateDialogue();
+    try {
+      await renameSavedSprites(card, character);
+    } catch (error) {
+      setCharacterStatus(status, `Name für den ZIP-Export nicht gespeichert: ${error.message}`, true);
+    }
+  });
 
   const generate = () => generateCharacter(
     character, card, promptInput, generateButton, removeButton, status, promptDebug,
@@ -662,7 +723,7 @@ async function generateCharacter(
       credentials: "omit",
       body: JSON.stringify({
         prompt,
-        role: character.name,
+        role: character.role,
         base_prompt: settings.basePrompt ?? "isolated, centered",
         negative_prompt: settings.negativePrompt ?? "",
       }),
@@ -709,9 +770,10 @@ async function generateCharacter(
     result.hidden = false;
     sequenceResults.hidden = false;
     try {
+      const savedName = character.name;
       const ids = await saveAssets(characterSpriteViews.map(([view, label]) => ({
         blob: assets[view],
-        name: `${character.name} - ${label}`,
+        name: `${savedName} - ${label}`,
         characterId: character.id,
         view,
         prompt,
@@ -720,6 +782,7 @@ async function generateCharacter(
       characterSpriteViews.forEach(([view], index) => {
         card.dataset[`${view}AssetId`] = ids[index];
       });
+      if (savedName !== character.name) await renameSavedSprites(card, character);
     } catch (error) {
       throw new Error(`Sprites erstellt, aber nicht lokal gespeichert: ${error.message}. Die Downloads sind weiterhin verfügbar.`);
     }
@@ -815,7 +878,7 @@ characterForm.addEventListener("submit", (event) => {
     void generateBackground(prompt);
     return;
   }
-  const character = { id: crypto.randomUUID(), name: role, prompt };
+  const character = { id: crypto.randomUUID(), role, name: characterNameInput.value.trim() || role, prompt };
   characters.push(character);
   const characterCard = createCharacterCard(character);
   characterList.append(characterCard.card);
@@ -824,10 +887,8 @@ characterForm.addEventListener("submit", (event) => {
   void characterCard.generate();
 
   const nextRole = getNextCharacterRole();
-  if (nextRole) {
-    characterPromptInput.focus();
-    setCharacterStatus(characterFormStatus, `${role} wurde hinzugefügt und wird generiert. Als Nächstes: ${nextRole}.`);
-  }
+  characterPromptInput.focus();
+  setCharacterStatus(characterFormStatus, `${character.name} wird generiert. Als Nächstes: ${nextRole || "Hintergrund"}.`);
 });
 
 backgroundEditButton.addEventListener("click", () => {
