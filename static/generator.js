@@ -245,7 +245,7 @@ function updateCharacterFlow() {
     characterStep.textContent = nextRole;
     characterNameInput.placeholder = nextRole;
     characterPromptLabel.textContent = "Wie sieht die Figur aus?";
-    characterPromptInput.placeholder = "Eine Waldläuferin mit kupferrotem Haar, grünem Mantel und einem Bogen …";
+    characterPromptInput.placeholder = "Ein Zauberer mit blauer Robe";
     characterFieldNote.textContent = "Pro Figur entstehen eine Seitenansicht und vier Laufbilder.";
     characterSubmitLabel.textContent = "Figur schmieden";
     characterPromptInput.disabled = false;
