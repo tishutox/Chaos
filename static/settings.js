@@ -14,15 +14,8 @@ const DATABASE_NAME = "asset-generator";
 const STORE_NAME = "assets";
 const defaults = {
   backendUrl: "",
-  apiKey: "",
-  imageResolution: "1024",
-  autoBackground: true,
   basePrompt: "isolated, centered",
   negativePrompt: "blurry, cropped, text, watermark",
-  polycount: "15000",
-  textureResolution: "1024",
-  pbrMaps: true,
-  exportFormat: "glb",
 };
 const form = document.querySelector("#settings-form");
 const saveStatus = document.querySelector("#save-status");
@@ -41,14 +34,6 @@ function validateSettings(settings) {
   }
   for (const [key, value] of Object.entries(defaults)) {
     if (typeof settings[key] !== typeof value) throw new Error(`Ungültiger Wert für ${key}.`);
-  }
-  for (const [key, allowed] of Object.entries({
-    imageResolution: ["512", "1024"],
-    polycount: ["5000", "15000", "30000"],
-    textureResolution: ["1024", "2048"],
-    exportFormat: ["glb", "fbx", "obj"],
-  })) {
-    if (!allowed.includes(settings[key])) throw new Error(`Ungültiger Wert für ${key}.`);
   }
   if (settings.backendUrl) {
     let url;
@@ -147,7 +132,7 @@ async function updateStorage() {
 function validateAsset(asset) {
   if (!asset || typeof asset !== "object" || Array.isArray(asset) ||
       typeof asset.id !== "string" || !asset.id ||
-      !["2d", "3d"].includes(asset.kind) ||
+      asset.kind !== "2d" ||
       typeof asset.name !== "string" ||
       typeof asset.createdAt !== "string" || !Number.isFinite(Date.parse(asset.createdAt)) ||
       !(asset.data instanceof Blob) ||
@@ -194,7 +179,7 @@ async function workspaceAction(action) {
 
 try {
   const stored = localStorage.getItem(STORAGE_KEY);
-  fillForm(stored === null ? defaults : validateSettings(JSON.parse(stored)));
+  fillForm(stored === null ? defaults : validateSettings({ ...defaults, ...JSON.parse(stored) }));
 } catch (error) {
   fillForm(defaults);
   showStatus(saveStatus, `Gespeicherte Einstellungen konnten nicht geladen werden: ${error.message}`, true);
@@ -254,7 +239,7 @@ document.querySelector("#backend-url").addEventListener("input", () => {
 
 document.querySelector("#export-workspace").addEventListener("click", () => workspaceAction(async () => {
   const stored = localStorage.getItem(STORAGE_KEY);
-  const settings = stored === null ? { ...defaults } : validateSettings(JSON.parse(stored));
+  const settings = stored === null ? { ...defaults } : validateSettings({ ...defaults, ...JSON.parse(stored) });
   delete settings.apiKey;
   const assets = await withStore("readonly", (store) => store.getAll());
   const encoded = await Promise.all(assets.map(async (item) => {
@@ -283,8 +268,8 @@ backupFile.addEventListener("change", () => {
       throw new Error("Unbekanntes oder ungültiges Backup-Format.");
     }
     const previous = localStorage.getItem(STORAGE_KEY);
-    const current = previous === null ? defaults : validateSettings(JSON.parse(previous));
-    const settings = validateSettings({ ...backup.settings, apiKey: current.apiKey });
+    const current = previous === null ? defaults : validateSettings({ ...defaults, ...JSON.parse(previous) });
+    const settings = validateSettings({ ...defaults, ...backup.settings });
     const assets = backup.assets.map(decodeAsset);
     if (new Set(assets.map((asset) => asset.id)).size !== assets.length) throw new Error("Das Backup enthält doppelte Asset-IDs.");
     if (!window.confirm("Vorhandene Einstellungen und Assets durch das Backup ersetzen? Der API-Key bleibt erhalten.")) return;

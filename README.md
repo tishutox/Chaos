@@ -10,7 +10,7 @@ Frontend (Flask)  →  Backend (FastAPI)  →  Ollama gemma3:4b (Prompt) + Comfy
 
 1. Ollama übersetzt die Beschreibung einmal in kurze, unveränderliche Figurenmerkmale. Danach wird sein Modell aus dem Speicher entladen, damit ComfyUI den GPU-Speicher nutzen kann.
 2. Der [Sprite-Workflow](workflow_sprites_api.json) erzeugt eine nach rechts gerichtete Seitenreferenz bei **1024 × 1024** mit einem vorgegebenen Skelett. Der vorhandene Checkpoint **Pixel Art Diffusion II ist SDXL**, auch ohne „XL“ im Dateinamen.
-3. IP-Adapter verwendet diese Seitenansicht als feste Referenz der vier Laufbilder. Es gibt keine Kette von Frame zu Frame.
+3. OpenCV erkennt die Figur in der Referenz und jedem Laufbild mit [IS-Net](https://github.com/danielgatis/rembg/releases/download/v0.0.0/isnet-general-use.onnx). Das Setup speichert das Modell lokal unter `.models/isnet-general-use.onnx` (ca. 176 MB). Bei bestehenden Installationen das Modell-Setup einmal erneut ausführen. Die Freistellung läuft lokal auf der CPU. IP-Adapter verwendet die freigestellte Seitenansicht auf Weiß als feste Referenz aller vier Laufbilder.
 4. Jeder Frame erhält eine eigene, programmatisch gezeichnete OpenPose-Karte. ControlNet bestimmt die Körperhaltung; IP-Adapter führt Aussehen und Kleidung. Der Sampler beginnt mit einem leeren Latent, damit die Ausgangspose nicht durch klassisches Img2Img festgehalten wird.
 5. Alle Animationsframes teilen Kamera, Leinwand, Checkpoint und Seed. Die Farben aller Sprites werden auf die 48-Farben-Palette der ersten Figur abgebildet. Hintergründe werden entfernt und die Ergebnisse erst **nach** der Generierung auf ein 64 × 64-Pixelraster gebracht (PNG-Vorschau: 512 × 512). Einzelne Posen werden nicht anhand ihrer Höhe neu skaliert; ein Ausfallschritt darf niedriger als der Stand sein.
 6. Fast identische Laufbilder werden einmal mit stärkerer Posensteuerung wiederholt. Bleibt ein Duplikat bestehen, meldet die API einen Fehler. Dieser Pixelvergleich ist keine semantische Prüfung der Identität oder Animation.
@@ -51,14 +51,14 @@ Das [Setup-Skript](setup_sprite_models.py) installiert die Custom-Nodes mit fest
 Voraussetzungen: Python 3, Git, Ollama und eine lokale ComfyUI-Installation. Die API-Workflows sind bereits enthalten.
 
 ```powershell
-py -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install -r requirements.txt
+\.\initial_setup.ps1
 ollama pull gemma3:4b
-python setup_sprite_models.py --comfy-root "C:\Pfad\zu\ComfyUI"
+\.\.venv\Scripts\python.exe .\setup_sprite_models.py --comfy-root "C:\Pfad\zu\ComfyUI"
 ```
 
 Nach der Erstinstallation ComfyUI vollständig neu starten. Ollama (`127.0.0.1:11434`) und ComfyUI (`127.0.0.1:8188`) müssen laufen. Danach:
+
+Die Erstinstallation erfolgt in dieser Reihenfolge: `initial_setup.ps1` erstellt die `.venv` und installiert die Python-Pakete; danach installiert `setup_sprite_models.py` innerhalb dieser `.venv` die ComfyUI-Nodes und Modelle.
 
 ```powershell
 .\start.ps1          # Backend: Port 8000; Frontend: Port 5000

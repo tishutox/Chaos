@@ -2,12 +2,14 @@
 # - Ollama with the gemma3:4b model
 # - ComfyUI with an SDXL checkpoint (Pixel Art Diffusion II)
 # - ComfyUI_IPAdapter_plus custom nodes, CLIP ViT-H, IPAdapter Plus SDXL, OpenPose SDXL
-# - Run setup_sprite_models.py --comfy-root <ComfyUI base directory>, then restart ComfyUI
+# - Run .venv\Scripts\python.exe setup_sprite_models.py --comfy-root <ComfyUI base directory>, then restart ComfyUI
 # - Active workflows: workflow_api.json and workflow_sprites_api.json
 Flask>=3.0,<4.0
 gunicorn>=23.0,<24.0
 fastapi>=0.115,<1.0
 uvicorn>=0.30,<1.0
 httpx>=0.27,<1.0
-Pillow>=10.0,<12.0
+Pillow>=12.0,<13.0
+opencv-python-headless>=4.10,<6.0
+numpy>=2.0,<3.0
 pydantic>=2.7,<3.0

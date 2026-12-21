@@ -3,122 +3,79 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="theme-color" content="#fdf4f7">
+    <meta name="theme-color" content="#fff8f1">
     <meta name="backend-url" content="{{ backend_url }}">
     <script>try { if (localStorage.getItem("asset-generator.theme") === "dark") document.documentElement.dataset.theme = "dark"; } catch (e) {}</script>
-    <title>Asset Generator</title>
+    <title>Story Forge · AssetForge</title>
+    <link rel="icon" type="image/png" href="{{ url_for('static', filename='assetforge-logo.png') }}">
+    <link rel="apple-touch-icon" href="{{ url_for('static', filename='assetforge-logo.png') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='forge.css') }}">
     <script src="{{ url_for('static', filename='theme.js') }}" defer></script>
     <script src="{{ url_for('static', filename='toolbar.js') }}" defer></script>
     <script src="{{ url_for('static', filename='generator.js') }}" defer></script>
+    <script src="{{ url_for('static', filename='settings.js') }}" type="module"></script>
+    <script src="{{ url_for('static', filename='export.js') }}" defer></script>
   </head>
   <body class="editor-body">
     {% macro icon(name) -%}
       <span class="icon" aria-hidden="true" style="--icon-url: url('{{ url_for('static', filename='svg/' ~ name ~ '.svg') }}')"></span>
     {%- endmacro %}
-    <header class="topbar">
-      <a class="home-button" href="{{ url_for('home') }}" aria-label="Neuer Arbeitsbereich" title="Neuer Arbeitsbereich">
-        {{ icon('box') }}
-      </a>
-      <div class="brand"><strong>ASSET<span>FORGE</span></strong><small>CREATIVEWORKSPACE</small></div>
-      <button class="icon-button theme-toggle mobile-theme-toggle" type="button" aria-label="Dark Mode aktivieren" title="Dark Mode aktivieren">
-        <span class="icon theme-icon-moon" aria-hidden="true" style="--icon-url: url('{{ url_for('static', filename='svg/moon.svg') }}')"></span>
-        <span class="icon theme-icon-sun" aria-hidden="true" style="--icon-url: url('{{ url_for('static', filename='svg/sun.svg') }}')"></span>
-      </button>
-      <button class="icon-button mobile-toggle" type="button" aria-label="Menü öffnen" aria-expanded="false" aria-controls="toolbar">
-        <span class="icon menu-equal" aria-hidden="true" style="--icon-url: url('{{ url_for('static', filename='svg/equal.svg') }}')"></span>
-        <span class="icon menu-close" aria-hidden="true" style="--icon-url: url('{{ url_for('static', filename='svg/x.svg') }}')"></span>
-      </button>
-      <nav class="toolbar" id="toolbar" aria-label="Arbeitsbereich-Werkzeuge">
-        <div class="toolbar-group toolbar-tools">
-          <a class="icon-button" href="#generator" aria-label="2D-Generator" title="2D-Generator">{{ icon('palette') }}<span>2D-Generator</span></a>
-          <button class="icon-button" type="button" disabled aria-label="3D-Konverter (noch nicht verfügbar)" title="3D-Konverter – noch nicht verfügbar">{{ icon('box') }}<span>3D-Konverter</span></button>
-          <button class="icon-button" type="button" disabled aria-label="Asset-Verlauf (noch nicht verfügbar)" title="Asset-Verlauf – noch nicht verfügbar">{{ icon('tool-case') }}<span>Asset-Verlauf</span></button>
-        </div>
-        <div class="toolbar-group toolbar-actions">
-          <button class="icon-button" type="button" disabled aria-label="2D-Bild hochladen (noch nicht verfügbar)" title="2D-Bild hochladen – noch nicht verfügbar">{{ icon('upload') }}<span>Bild hochladen</span></button>
-          <button class="icon-button" type="button" disabled aria-label="Pipeline-Status (noch nicht verfügbar)" title="Pipeline-Status – noch nicht verfügbar"><span class="icon loader-icon" aria-hidden="true"></span><span>Pipeline-Status</span></button>
-        </div>
-        <div class="toolbar-group toolbar-end">
-          <button class="icon-button" type="button" disabled aria-label="Rückgängig (noch nicht verfügbar)" title="Rückgängig – noch nicht verfügbar">{{ icon('undo-2') }}<span>Rückgängig</span></button>
-          <button class="icon-button" type="button" disabled aria-label="Wiederholen (noch nicht verfügbar)" title="Wiederholen – noch nicht verfügbar">{{ icon('redo-2') }}<span>Wiederholen</span></button>
+
+    <aside id="settings-popover" class="settings-popover settings-page" aria-labelledby="settings-heading" hidden>
+      <div class="popover-heading"><h2 id="settings-heading">Einstellungen</h2><button id="settings-close" type="button" aria-label="Einstellungen schließen">✕</button></div>
+      <p class="field-note">Die Generierung läuft weiter. Änderungen gelten für neue Aufträge.</p>
+      {% include '_settings.html' %}
+    </aside>
+    <main class="editor-main" id="generator">
+      <div class="editor-titlebar">
+        <div class="forge-title"><div class="forge-title-mark forge-logo-mark"><img src="{{ url_for('static', filename='assetforge-logo.png') }}" alt="AssetForge Logo" width="72" height="72"></div><div><h1>Story <span>Forge</span></h1><p class="forge-subtitle">Pixel-Art-Werkstatt</p></div></div>
+        <div class="workspace-actions-header" aria-label="Workspace-Aktionen">
           <div class="export">
-            <button class="export-button" type="button" aria-expanded="false" aria-controls="export-menu">
-              Export {{ icon('chevron-down') }}
-            </button>
+            <button class="export-button" type="button" aria-expanded="false" aria-controls="export-menu">{{ icon('download') }} PNG-ZIP {{ icon('chevron-down') }}</button>
             <div class="export-menu" id="export-menu" hidden>
-              <p>Assets exportieren</p>
-              <button type="button" disabled>2D-Bild <span>PNG</span></button>
-              <button type="button" disabled>3D-Modell <span>GLB</span></button>
-              <button type="button" disabled>3D-Modell <span>FBX</span></button>
-              <button type="button" disabled>3D-Modell <span>OBJ</span></button>
-              <small>Export noch nicht verfügbar</small>
+              <p>Bilder exportieren</p>
+              <button id="export-png-zip" type="button">Alle Bilder als PNG <span>ZIP</span></button>
+              <small id="export-status" role="status" aria-live="polite">Seitenansichten, Laufbilder und Hintergründe</small>
             </div>
           </div>
           <button class="icon-button theme-toggle" type="button" aria-label="Dark Mode aktivieren" title="Dark Mode aktivieren">
             <span class="icon theme-icon-moon" aria-hidden="true" style="--icon-url: url('{{ url_for('static', filename='svg/moon.svg') }}')"></span>
             <span class="icon theme-icon-sun" aria-hidden="true" style="--icon-url: url('{{ url_for('static', filename='svg/sun.svg') }}')"></span>
           </button>
-          <a class="icon-button" href="{{ url_for('settings') }}" aria-label="Einstellungen" title="Einstellungen">{{ icon('settings') }}<span>Einstellungen</span></a>
+          <button id="settings-toggle" class="icon-button" type="button" aria-expanded="false" aria-controls="settings-popover" aria-label="Einstellungen" title="Einstellungen">{{ icon('settings') }}</button>
         </div>
-      </nav>
-    </header>
-
-    <main class="editor-main" id="generator">
-      <div class="editor-titlebar">
-        <div><p class="editor-breadcrumb">WORKSPACE <span>/</span> ASSET GENERATOR</p><h1>2D Asset Studio</h1></div>
-        <span class="editor-badge"><span class="viewport-dot"></span> LOKALER WORKSPACE</span>
       </div>
 
       <div class="editor-layout">
         <section class="editor-panel generator-panel" aria-labelledby="generator-title">
-          <div class="panel-heading"><span>01</span><h2 id="generator-title">Charaktere</h2><span class="panel-heading-end">2D</span></div>
+          <div class="panel-heading">{{ icon('anvil') }}<h2 id="generator-title">Die Schmiede</h2></div>
           <div class="panel-content">
-            <p class="panel-kicker">PIXEL ART / CHARAKTERE</p>
-            <h3>Dein Cast, deine Assets.</h3>
-            <p class="panel-description">Beschreibe jede Rolle der Reihe nach. Nach jeder Abgabe werden ihre Assets automatisch erstellt.</p>
+            <ol class="party" aria-label="Abenteurer">{% for i in range(1,5) %}<li>{{ i }}</li>{% endfor %}</ol>
             <form id="character-form">
-              <p id="character-step" class="character-step" aria-live="polite">Charakter 1 von 4: <strong>Der Held</strong></p>
-              <label id="character-prompt-label" for="character-prompt">Beschreibung für Der Held</label>
+              <p id="character-step" class="character-step" aria-live="polite">Charakter 1 von 4: <strong>Abenteurer 1</strong></p>
+              <label id="character-prompt-label" for="character-prompt">Beschreibung für Abenteurer 1</label>
               <div class="textarea-wrap">
                 <textarea id="character-prompt" maxlength="2000" rows="4" required placeholder="Zum Beispiel: mutig, trägt einen roten Umhang und ein altes Schwert"></textarea>
                 <span class="icon resize-handle" aria-hidden="true" style="--icon-url: url('{{ url_for('static', filename='svg/handle-bottom-right.svg') }}')"></span>
               </div>
-              <p id="character-field-note" class="field-note">Die Rollen werden der Reihe nach angelegt: Held, Sidekick, Schurke und Comic Relief.</p>
-              <button id="character-submit" class="generate-button" type="submit">{{ icon('palette') }} <span id="character-submit-label">Rolle übernehmen, generieren und weiter</span> <span aria-hidden="true">→</span></button>
+              <p id="character-field-note" class="field-note">Erstelle Abenteurer 1 bis 4. Aussehen und Persönlichkeit bestimmst du.</p>
+              <button id="character-submit" class="generate-button" type="submit">{{ icon('palette') }} <span id="character-submit-label">Abenteurer generieren und weiter</span> <span aria-hidden="true">→</span></button>
               <p id="character-form-status" role="status" aria-live="polite"></p>
             </form>
-            <div class="pipeline-info"><span class="pipeline-symbol" aria-hidden="true">✦</span><div><strong>Eine Figur, passende Laufbilder</strong><p>Es entstehen eine Seitenansicht nach rechts und vier Laufbilder. Die Seitenansicht dient als gemeinsame Bildreferenz, feste Körperposen steuern die Schritte.</p></div></div>
+            <p id="party-complete" hidden>Alle vier Abenteurer und die Kulisse sind angelegt. Weiter geht’s mit dem Dialog.</p>
           </div>
         </section>
 
-        <section class="editor-panel viewport-panel" aria-labelledby="assets-title">
-          <div class="panel-heading"><span class="viewport-dot"></span><h2 id="assets-title">Charakter-Assets</h2><span class="panel-heading-end">2D PNG</span></div>
-          <div class="viewport-toolbar"><span class="viewport-tab">Deine Charaktere</span><span>PNG <span class="toolbar-separator">/</span> PIXEL ART</span></div>
-          <div id="character-list" class="character-list" aria-live="polite">
-            <div id="characters-placeholder" class="preview-empty">
-              <div class="preview-emblem" aria-hidden="true">{{ icon('box') }}</div>
-              <strong>Noch keine Charaktere</strong>
-              <p>Beschreibe links nacheinander den Helden, Sidekick, Schurken und Comic Relief.</p>
-            </div>
+        <section class="editor-panel scene-panel" aria-labelledby="scene-title">
+          <div class="panel-heading">{{ icon('palette') }}<h2 id="scene-title">Deine Szene</h2></div>
+          <div id="scene-placeholder" class="preview-empty scene-placeholder">
+            <strong>Am Lagerfeuer</strong>
+            <p>Beschreibe vier Abenteurer und ihre Welt.<br>Dann beginnt hier ihr Gespräch.</p>
           </div>
-          <div class="viewport-footer"><span>ASSET VIEW</span><span>TRANSPARENZRASTER</span></div>
-        </section>
-      </div>
       <section id="characters-complete" class="animation-section" aria-labelledby="animation-title" hidden>
         <h3 id="animation-title">Animation erstellen</h3>
         <p>Die Figuren laufen von links nach rechts. Ollama schreibt ihren Dialog aus deinen Stichwörtern. Jede Zeile wartet auf deine Bestätigung.</p>
-        <div id="background-result" class="background-result" hidden>
-          <div class="character-card-heading">
-            <h4>Generierter Hintergrund</h4>
-            <button id="background-edit" class="character-remove" type="button">Hintergrund ändern</button>
-          </div>
-          <img id="background-preview" alt="Generierter Pixel-Art-Hintergrund">
-          <details id="background-debug" class="character-debug" hidden>
-            <summary>Ollama-Hintergrundprompt anzeigen (Debug)</summary>
-            <pre id="background-generated-prompt"></pre>
-          </details>
-        </div>
         <label for="dialogue-keywords">Stichwörter für den Dialog</label>
         <textarea id="dialogue-keywords" maxlength="2000" rows="3" placeholder="Zum Beispiel: verlorener Schatz, Streit über den Weg, lustige Versöhnung"></textarea>
         <button id="generate-animation" class="generate-button" type="button" disabled>Dialog generieren und Szene starten</button>
@@ -130,12 +87,40 @@
               <strong id="dialogue-speaker"></strong>
               <p id="dialogue-text"></p>
             </div>
-            <button id="dialogue-next" class="character-remove" type="button">Weiter (Enter / Leertaste)</button>
+            <p id="dialogue-next" class="dialogue-hint" tabindex="-1">Leertaste für weiter</p>
           </div>
-          <button id="replay-animation" class="character-remove" type="button">Animation erneut abspielen</button>
+          <button id="restart-workflow" class="generate-button" type="button">Von vorne – neuen Workflow starten</button>
         </div>
       </section>
-      <div class="editor-bottom"><span>ASSET GENERATOR <span class="toolbar-separator">/</span> 2D STUDIO</span><span>HOCHSCHULPROJEKT</span></div>
+        </section>
+        <section class="editor-panel viewport-panel library-panel" aria-labelledby="assets-title">
+          <div class="panel-heading">{{ icon('box') }}<h2 id="assets-title">Bildbibliothek</h2></div>
+
+          <div class="library-scroll">
+          <div id="character-list" class="character-list" aria-live="polite">
+            <div id="characters-placeholder" class="preview-empty">
+              <div class="preview-emblem" aria-hidden="true">{{ icon('box') }}</div>
+              <strong>Noch keine Sprites</strong>
+              <p>Hier findest du später die Figuren, ihre Laufbilder und den Hintergrund.</p>
+            </div>
+          </div>
+        <div id="background-result" class="background-result" hidden>
+          <div class="character-card-heading">
+            <h4>Generierter Hintergrund</h4>
+            <button id="background-edit" class="character-remove" type="button">Hintergrund ändern</button>
+          </div>
+          <img id="background-preview" alt="Generierter Pixel-Art-Hintergrund">
+          <details id="background-debug" class="character-debug" hidden>
+            <summary>Ollama-Hintergrundprompt anzeigen (Debug)</summary>
+            <pre id="background-generated-prompt"></pre>
+          </details>
+        </div>
+          </div>
+
+        </section>
+
+      </div>
+
     </main>
   </body>
 </html>

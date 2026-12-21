@@ -9,15 +9,7 @@ if (-not (Test-Path .\workflow_sprites_api.json)) {
 
 $python = ".\.venv\Scripts\python.exe"
 if (-not (Test-Path $python)) {
-    Write-Warning ".venv fehlt; virtuelle Umgebung wird erstellt."
-    py -3 -m venv .venv
-    if ($LASTEXITCODE -ne 0) {
-        throw "Python konnte nicht gefunden werden. Bitte Python 3 installieren und 'py' verfugbar machen."
-    }
-    & .\.venv\Scripts\python.exe -m pip install -r .\requirements.txt
-    if ($LASTEXITCODE -ne 0) {
-        throw "Python-Abhangigkeiten konnten nicht installiert werden."
-    }
+    throw ".venv fehlt. Bitte zuerst .\initial_setup.ps1 ausfuehren."
 }
 
 # Flask in einem eigenen, versteckten Prozess starten, damit Uvicorn das aktuelle

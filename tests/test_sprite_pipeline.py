@@ -5,10 +5,12 @@ import unittest
 from unittest.mock import patch
 
 import httpx
+import numpy as np
 from fastapi.testclient import TestClient
 from PIL import Image, ImageDraw
 
 import backend
+import sprite_cutout
 from sprite_pipeline import (
     MODEL_FILES, build_sprite_workflow, load_sprite_workflow, near_duplicate,
     pixelize_sprite, pose_points, reference_palette, render_pose, sprite_dependencies,
@@ -90,8 +92,83 @@ class SpritePipelineTests(unittest.TestCase):
         self.assertIsNone(second.getchannel("A").crop((0, 0, 64, 64)).getbbox())
 
 
+class CutoutTests(unittest.TestCase):
+    def test_missing_colored_seam_is_recovered_only_near_the_character(self):
+        source = np.full((256, 256, 3), 240, np.uint8)
+        source[24:220, 94:162] = (40, 20, 90)
+        source[110:174, 104:152] = 240  # tabard matches the studio
+        scores = (source[:, :, 0] < 100).astype(np.float32)
+        scores[138:150, 152:162] = 0  # open seam at the right edge
+        source[48:100, 30:54] = (40, 20, 90)  # unrelated prop
+        with patch.object(sprite_cutout, "_predict", return_value=scores):
+            mask = sprite_cutout.character_mask(source)
+        self.assertTrue(mask[110:174, 104:162].all())
+        self.assertFalse(mask[:, :90].any())
+        self.assertFalse(mask[:, 166:].any())
+
+    def test_white_robe_with_thin_hem_stays_opaque_to_the_bottom(self):
+        source = Image.new("RGB", (256, 256), "white")
+        # A low-confidence white panel widens below the waist. The thin
+        # horizontal hem would be mistaken for a floor before filling it.
+        draw = ImageDraw.Draw(source)
+        draw.rectangle((82, 20, 173, 239), fill="indigo")
+        draw.rectangle((120, 132, 135, 195), fill="white")
+        draw.rectangle((90, 182, 165, 235), fill="white")
+        scores = (np.asarray(source)[:, :, 0] < 255).astype(np.float32)
+        raw = io.BytesIO()
+        source.save(raw, "PNG")
+        with patch.object(sprite_cutout, "_predict", return_value=scores):
+            png = backend.ensure_transparent_png(raw.getvalue(), single_character=True)
+        result = Image.open(io.BytesIO(pixelize_sprite(png)))
+        self.assertEqual(result.getpixel((256, 420)), (255, 255, 255, 255))
+        alpha = result.getchannel("A")
+        self.assertEqual(alpha.crop((168, 264, 344, 480)).getextrema(), (255, 255))
+        self.assertIsNone(alpha.crop((0, 480, 512, 512)).getbbox())
+        self.assertIsNone(alpha.crop((0, 0, 160, 512)).getbbox())
+
+    def test_scenery_removed_and_pale_costume_filled_before_pixelization(self):
+        source = Image.new("RGB", (256, 256), "green")
+        draw = ImageDraw.Draw(source)
+        draw.rectangle((0, 0, 18, 245), fill="brown")
+        draw.rectangle((96, 24, 159, 151), fill="white")
+        draw.rectangle((96, 152, 111, 231), fill="navy")
+        draw.rectangle((144, 152, 159, 231), fill="navy")
+        raw = io.BytesIO()
+        source.save(raw, "PNG")
+        scores = np.zeros((256, 256), np.float32)
+        scores[24:152, 96:160] = .95
+        scores[65:105, 110:146] = 0  # same color as a white backdrop
+        scores[152:232, 96:112] = .9
+        scores[228:232, 45:210] = .9  # attached ground line
+        extra = np.zeros_like(scores)
+        extra[152:232, 144:160] = .9
+        with patch.object(sprite_cutout, "_predict", side_effect=[scores, extra, extra]):
+            png = backend.ensure_transparent_png(raw.getvalue(), single_character=True)
+        result = Image.open(io.BytesIO(pixelize_sprite(png)))
+        alpha = result.getchannel("A")
+        self.assertEqual(set(alpha.getdata()), {0, 255})
+        self.assertEqual(alpha.crop((192, 48, 320, 304)).getextrema(), (255, 255))
+        self.assertIsNone(alpha.crop((0, 0, 170, 512)).getbbox())
+        self.assertIsNone(alpha.crop((240, 324, 272, 512)).getbbox())
+        self.assertEqual(alpha.getpixel((300, 410)), 255)
+
+    def test_existing_alpha_retains_white_edges(self):
+        source = Image.new("RGBA", (100, 100))
+        ImageDraw.Draw(source).rectangle((35, 10, 65, 90), fill=(255, 255, 255, 120))
+        raw = io.BytesIO()
+        source.save(raw, "PNG")
+        result = backend.ensure_transparent_png(raw.getvalue(), single_character=True)
+        self.assertEqual(Image.open(io.BytesIO(result)).getpixel((35, 40)), (255, 255, 255, 255))
+
+    def test_full_frame_and_missing_body_are_rejected(self):
+        for mask in [np.ones((128, 128)), np.zeros((128, 128)), np.eye(128)]:
+            with self.assertRaises(sprite_cutout.InvalidCutout):
+                sprite_cutout.validate_silhouette(mask)
+
+
 class SpriteEndpointTests(unittest.TestCase):
     def setUp(self):
+        self.model = self.enterContext(patch.object(backend, "model_available", return_value=True))
         self.graphs, self.uploads, self.calls = [], [], []
         self.nodes = available_nodes()
         self.duplicate = False
@@ -154,6 +231,22 @@ class SpriteEndpointTests(unittest.TestCase):
         self.assertEqual(result.status_code, 503)
         self.assertIn("IPAdapterAdvanced", result.json()["detail"])
         self.assertEqual(self.calls, ["/object_info"])
+
+    def test_missing_cutout_model_stops_before_generation(self):
+        self.model.return_value = False
+        result = self.generate()
+        self.assertEqual(result.status_code, 503)
+        self.assertIn("isnet-general-use.onnx", result.json()["detail"])
+        self.assertEqual(self.calls, ["/object_info"])
+
+    def test_invalid_cutout_retries_before_uploading_reference(self):
+        with patch.object(backend, "validate_silhouette", side_effect=[
+                sprite_cutout.InvalidCutout("Ungültig"), None, None, None, None, None]):
+            result = self.generate()
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(len(self.graphs), 6)
+        self.assertNotIn("reference_image", self.graphs[1])
+        self.assertEqual(len(self.uploads), 6)
 
     def test_duplicate_walk_frame_retries_once_then_reports_failure(self):
         self.duplicate = True

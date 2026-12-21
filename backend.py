@@ -17,8 +17,11 @@ import httpx
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
-from PIL import Image, ImageDraw, UnidentifiedImageError
+import cv2
+import numpy as np
+from PIL import Image, UnidentifiedImageError
 from pydantic import BaseModel, Field
+from sprite_cutout import InvalidCutout, character_mask, model_available, validate_silhouette
 from sprite_pipeline import (
     build_sprite_workflow, load_sprite_workflow, near_duplicate,
     pixelize_sprite, reference_palette, render_pose, sprite_dependencies,
@@ -85,7 +88,11 @@ BACKGROUND_SYSTEM_PROMPT = (
     "English tags for Stable Diffusion. Describe only a distant wide establishing shot "
     "of a horizontal pixel-art game environment, viewed from a pulled-back camera. "
     "Show clear atmospheric depth, small landmarks in the distance, a horizon in the upper half, "
-    "and a broad, flat, level, unobstructed playable ground plane filling the bottom third. "
+    "and level terrain in the bottom third. Place all scenery behind the walking path. "
+    "Always include a clearly visible continuous horizontal walking path across the entire "
+    "image from left edge to right edge, near the bottom, viewed from the side. "
+    "Adapt its material to the scene: dirt trail, cobblestone street, sand track or paved walkway. "
+    "The path must be flat, wide and empty, never a road receding toward the horizon. "
     "Keep foreground objects small and away from the center stage; use distinct foreground, "
     "midground, and far background layers, readable shapes, crisp pixel clusters, and a limited palette. "
     "Avoid close-ups, blur, and indistinct shapes. "
@@ -109,7 +116,9 @@ BACKGROUND_NEGATIVE_PROMPT = (
     "foreground subject, text, letters, logo, watermark, sprite sheet, collage, grid, "
     "multiple panels, frame, isolated object, white background, transparent background, "
     "close-up, zoomed-in camera, obstructed ground, cluttered center stage, large foreground objects, "
-    "steep slope, cliff, blur, blurry, indistinct, messy composition, low detail"
+    "steep slope, cliff, blur, blurry, indistinct, messy composition, low detail, "
+    "(blocked path:1.5), broken walkway, gaps in path, stairs, obstacles on path, "
+    "vertical road, diagonal road, road receding into distance, winding path into horizon"
 )
 
 TURNAROUND_VIEWS = {
@@ -223,65 +232,197 @@ def validate_img2img_workflow(workflow):
         )
 
 
-def ensure_transparent_png(data):
-    """Make border-connected and broad, uniform background regions transparent."""
+def studio_mask(rgb):
+    """Estimate the backdrop just inside the frame, ignoring thin export borders."""
+    height, width = rgb.shape[:2]
+    pad = max(1, width // 40)
+    edges = np.concatenate((rgb[:, pad:2*pad], rgb[:, -2*pad:-pad]), axis=1)
+    color = np.median(edges, axis=1).astype(np.int16)
+    # A cape or a hat may reach one edge. Do not average it into the backdrop.
+    sides = np.stack([np.median(part, axis=1) for part in np.split(edges, 2, axis=1)])
+    typical = np.median(color, axis=0)
+    disputed = np.abs(sides[0] - sides[1]).max(axis=1) > 24
+    closest = np.abs(sides - typical).max(axis=2).argmin(axis=0)
+    color[disputed] = sides[closest[disputed], np.flatnonzero(disputed)]
+    deviation = np.abs(edges.astype(np.int16) - color[:, None]).max(axis=2)
+    tolerance = np.clip(np.percentile(deviation, 95, axis=1) + 10, 14, 42)
+    tolerance[disputed] = 24
+    distance = np.abs(rgb.astype(np.int16) - color[:, None]).max(axis=2)
+    # Ignore subtle color casts in smooth studio backgrounds.
+    colorful = np.ptp(color, axis=1) > 12
+    tolerance[colorful] = np.maximum(tolerance[colorful], 28)
+    mask = (distance > tolerance[:, None]).astype(np.uint8)
+    # A narrow frame can have a different color from the actual backdrop.
+    border = max(1, min(height, width) // 128)
+    mask[:border] = mask[-border:] = 0
+    mask[:, :border] = mask[:, -border:] = 0
+
+    # Close breaks in the outline before finding the outside. Avoid sealing
+    # large openings between legs, weapons and capes below the hips.
+    radius = max(1, round(min(height, width) / 80))
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2*radius+1, 2*radius+1))
+    closed = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel,
+                              borderType=cv2.BORDER_CONSTANT, borderValue=0)
+    # Pale breastplates can be open at the waist. Bridge short horizontal
+    # gaps only in the central torso, not across the stride or out to a staff.
+    torso = np.s_[height//4:height*3//5, width*2//5:width*3//5]
+    bridge = cv2.morphologyEx(closed, cv2.MORPH_CLOSE,
+                              np.ones((1, max(3, width // 10)), np.uint8))
+    closed[torso] = bridge[torso]
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(1 - closed, connectivity=4)
+    for label in range(1, count):
+        x, y, w, h, area = stats[label]
+        if x and y and x+w < width and y+h < height:
+            if y+h <= height * .64 or area < mask.size * .001:
+                closed[labels == label] = 1
+
+    # Remove thin horizontal ground strokes where there is no leg above.
+    foot = int(height * .78)
+    depth = max(1, height // 40)
+    horizontal = cv2.morphologyEx(closed, cv2.MORPH_OPEN,
+                                  np.ones((1, max(3, width // 10)), np.uint8))
+    support = cv2.dilate(closed, np.ones((1, max(1, width // 40)), np.uint8))
+    unsupported = (horizontal[foot:] > 0) & (support[foot-depth:height-depth] == 0)
+    closed[foot:][unsupported] = 0
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(closed)
+    for label in range(1, count):
+        x, y, w, h, area = stats[label]
+        if (x <= radius or x+w >= width-radius) and w < width * .04:
+            closed[labels == label] = 0
+        elif y >= foot and h < depth and (w > 3*h or area < mask.size * .0005):
+            closed[labels == label] = 0
+    return closed
+
+
+def ensure_transparent_png(data, *, single_character=False):
+    """Segment generated poses before palette selection and pixelization."""
     with Image.open(io.BytesIO(data)) as source:
-        image = source.convert("RGBA")
-    width, height = image.size
-    border = (
-        [(x, 0) for x in range(width)]
-        + [(x, height - 1) for x in range(width)]
-        + [(0, y) for y in range(1, height - 1)]
-        + [(width - 1, y) for y in range(1, height - 1)]
-    )
-    for point in border:
-        if image.getpixel(point)[3]:
-            ImageDraw.floodfill(image, point, (0, 0, 0, 0), thresh=48)
-
-    row_backgrounds = []
-    for y in range(height):
-        opaque_x = [x for x in range(width) if image.getpixel((x, y))[3]]
-        if len(opaque_x) < width * 0.55:
-            continue
-        left, right = opaque_x[0], opaque_x[-1]
-        left_rgb = image.getpixel((left, y))[:3]
-        right_rgb = image.getpixel((right, y))[:3]
-        if max(abs(a - b) for a, b in zip(left_rgb, right_rgb)) > 32:
-            continue
-        span = right - left + 1
-        similar = sum(
-            image.getpixel((x, y))[3]
-            and max(abs(a - b) for a, b in zip(image.getpixel((x, y))[:3], left_rgb)) <= 32
-            for x in range(left, right + 1)
-        )
-        if similar < span * 0.6:
-            continue
-        near_white = min(left_rgb) >= 180 and max(left_rgb) - min(left_rgb) <= 64
-        if near_white or y >= height * 0.72:
-            row_backgrounds.append((y, left, right, left_rgb, right_rgb, near_white))
-
-    for y, left, right, left_rgb, right_rgb, near_white in row_backgrounds:
-        threshold = 48 if near_white else 32
-        for point in ((left, y), (right, y)):
-            if image.getpixel(point)[3]:
-                ImageDraw.floodfill(image, point, (0, 0, 0, 0), thresh=threshold)
-        if not near_white:
-            for x in range(left, right + 1):
-                pixel = image.getpixel((x, y))
-                if pixel[3] and any(
-                    max(abs(a - b) for a, b in zip(pixel[:3], background_rgb)) <= 64
-                    for background_rgb in (left_rgb, right_rgb)
-                ):
-                    image.putpixel((x, y), (0, 0, 0, 0))
-
+        rgba = np.array(source.convert("RGBA"))
+    rgb = np.ascontiguousarray(rgba[:, :, :3])
+    alpha = rgba[:, :, 3].copy()
+    if single_character:
+        # Never color-key an existing cutout: the costume itself may be white.
+        mask = character_mask(rgb) if alpha.all() else (alpha > 0).astype(np.uint8)
+        validate_silhouette(mask)
+        alpha = mask * 255
+    else:
+        alpha = _studio_alpha(rgb, alpha)
+    rgba[:, :, 3] = alpha
+    rgba[alpha == 0, :3] = 0
     output = io.BytesIO()
-    image.save(output, "PNG")
+    Image.fromarray(rgba).save(output, "PNG")
     return output.getvalue()
+
+
+def _studio_alpha(rgb, alpha):
+    """Color-based extraction for legacy sheets with multiple sprites."""
+    height, width = alpha.shape
+    opaque = alpha > 0
+    if opaque.all() and min(height, width) >= 64:
+        alpha[studio_mask(rgb) == 0] = 0
+    else:
+        light = (cv2.inRange(rgb, (205, 205, 205), (255, 255, 255)) > 0) & opaque
+        _, labels = cv2.connectedComponents(light.astype(np.uint8), connectivity=4)
+        boundary = cv2.dilate((~opaque).astype(np.uint8), np.ones((3, 3), np.uint8))
+        boundary[[0, -1], :] = 1
+        boundary[:, [0, -1]] = 1
+        outer = np.unique(labels[boundary > 0])
+        alpha[np.isin(labels, outer[outer != 0])] = 0
+
+    # A floor often shares a color with the costume. Work only in a low,
+    # horizontally extended region, never with a global color replacement.
+    lower_start = int(height * 0.70)
+    for y in range(lower_start, height):
+        xs = np.flatnonzero(alpha[y])
+        if len(xs) < max(4, width * 0.45):
+            continue
+        left, right = int(xs[0]), int(xs[-1])
+        edge_colors = rgb[y, [left, right]].astype(np.int16)
+        if np.max(np.abs(edge_colors[0] - edge_colors[1])) > 32:
+            continue
+        similar = np.max(np.abs(rgb[y].astype(np.int16) - edge_colors[0]), axis=1) <= 32
+        if np.count_nonzero(similar & (alpha[y] > 0)) < (right - left + 1) * 0.65:
+            continue
+        # Flood just this floor color in the lower region. Boots of a different
+        # color remain foreground even when they touch the floor.
+        candidate = ((np.max(np.abs(rgb.astype(np.int16) - edge_colors[0]), axis=2) <= 32)
+                     & (alpha > 0)).astype(np.uint8)
+        candidate[:lower_start] = 0
+        _, floor_labels = cv2.connectedComponents(candidate, connectivity=8)
+        floor_id = floor_labels[y, left]
+        if floor_id:
+            alpha[floor_labels == floor_id] = 0
+
+    # Remove detached flat shadows/islands, but retain small hands/equipment.
+    mask = (alpha > 0).astype(np.uint8)
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
+    for label in range(1, count):
+        x, y, w, h, area = stats[label]
+        if (y >= height * 0.70 and w >= width * 0.25
+                and w >= h * 4 and h <= height * 0.15):
+            alpha[labels == label] = 0
+
+    return alpha
 
 
 def normalize_png(data):
     with Image.open(io.BytesIO(data)) as source:
         image = source.convert("RGBA")
+    output = io.BytesIO()
+    image.save(output, "PNG")
+    return output.getvalue()
+
+
+def ensure_horizontal_path(data):
+    """Composite a continuous pixel-art walking lane into the exported backdrop.
+
+    The canvas animation places feet at 500/540 of the scene height. Cover that
+    baseline with a flat lane, rather than trusting a text-to-image road layout.
+    """
+    with Image.open(io.BytesIO(data)) as source:
+        image = source.convert("RGBA")
+    width, height = image.size
+    if min(width, height) < 32:
+        return normalize_png(data)
+    # Work on the same coarse pixel grid used by the background workflow.
+    grid_width, grid_height = max(1, width // 8), max(1, height // 8)
+    pixels = np.array(image.resize((grid_width, grid_height), Image.Resampling.NEAREST))
+    top = int(grid_height * 0.82)
+    sample = pixels[top:, :, :3].reshape(-1, 3).astype(np.int16)
+    warm = sample[(sample[:, 0] > sample[:, 1] + 8)
+                  & (sample[:, 1] > sample[:, 2] + 8)
+                  & (sample[:, 0] > 100)]
+    # Keep the local light and hue, even on snow or in night scenes.
+    terrain = np.median(sample, axis=0)
+    if len(warm) >= max(8, len(sample) * 0.08):
+        base = np.median(warm, axis=0)
+    else:
+        base = terrain * 0.65 + terrain.mean() * 0.35
+        base += 22 if terrain.mean() < 175 else -24
+    rng = np.random.default_rng(42)
+    lane_height = grid_height - top
+    # Blend only the upper shoulder. The path continues past the bottom edge.
+    y = (np.arange(top, grid_height)[:, None] + 0.5) / grid_height
+    def clusters(rows, span):
+        noise = rng.uniform(-1, 1, (rows, max(1, grid_width // span)))
+        return cv2.resize(noise, (grid_width, rows), interpolation=cv2.INTER_NEAREST)
+
+    upper = 0.863 + clusters(1, 5) * 0.014 + clusters(1, 1) * 0.009
+    distance = y - upper
+    blend = np.clip((distance + 0.026) / 0.039, 0, 1)
+    ground = pixels[top:, :, :3].astype(float)
+    light = cv2.blur(ground.mean(axis=2), (13, lane_height))
+    shade = np.clip(light - light.mean(), -45, 45) * 0.45
+    texture = clusters(lane_height, 4) * 9 + clusters(lane_height, 1) * 4
+    lane = base + (shade + texture)[..., None]
+    lane *= np.where(distance < 0.012, 0.81, 1.0)[..., None]
+    mixed = ground + (lane - ground) * blend[..., None]
+    pixels[top:, :, :3] = np.clip(mixed, 0, 255).astype(np.uint8)
+    pixels[top:, :, 3][blend > 0] = 255
+    # Replace only the lane; preserve the generated landscape above it exactly.
+    overlay = Image.fromarray(pixels).resize(image.size, Image.Resampling.NEAREST)
+    lane_top = (top * height + grid_height - 1) // grid_height
+    image.paste(overlay.crop((0, lane_top, width, height)), (0, lane_top))
     output = io.BytesIO()
     image.save(output, "PNG")
     return output.getvalue()
@@ -632,6 +773,8 @@ async def status():
                 response = await client.get(f"{comfy_url}/object_info")
                 response.raise_for_status()
                 missing, _ = sprite_dependencies(response.json())
+                if not model_available():
+                    missing.append("Lokale Freistellung: isnet-general-use.onnx (setup_sprite_models.py ausführen)")
                 if not result.get("checkpoint"):
                     missing.append("Konfigurierter SDXL-Checkpoint fehlt.")
                 if not result.get("ollama"):
@@ -764,6 +907,8 @@ async def generate_sprite_images(request):
             response = await client.get(f"{comfy_url}/object_info")
             response.raise_for_status()
             missing, models = sprite_dependencies(response.json())
+            if not model_available():
+                missing.append("Lokale Freistellung: isnet-general-use.onnx")
             if missing:
                 raise HTTPException(503, "Sprite-Generierung noch nicht eingerichtet: " + "; ".join(missing)
                                     + ". setup_sprite_models.py ausführen, dann ComfyUI neu starten.")
@@ -771,6 +916,7 @@ async def generate_sprite_images(request):
             optimized = await expand_prompt(client, request.prompt.strip())
             negative = ", ".join(filter(None, (
                 "blurry, photo, 3d render, cropped, text, watermark, extra limbs, missing limbs",
+                "(detailed background:1.5), forest scenery, trees, buildings, landscape, floor line",
                 CHARACTER_NEGATIVE_PROMPT, request.negative_prompt.strip(),
             )))
             seed = random.randint(0, 2**63 - 2)
@@ -783,7 +929,7 @@ async def generate_sprite_images(request):
                 # in every frame. The adapter receives the original 1024px image.
                 positive = ", ".join(filter(None, (
                     "(single right-facing side profile:1.5)" if is_animation else "",
-                    pose_prompt, "pixel art, full body, solo character", optimized,
+                    pose_prompt, "pixel art, full body, solo character, (plain white backdrop:1.5)", optimized,
                     "same costume, same colors, same equipment, fixed camera distance",
                     sanitize_character_base_prompt(request.base_prompt),
                     "opaque, solid pure white background",
@@ -795,7 +941,12 @@ async def generate_sprite_images(request):
                         active_reference, seed + attempt, retry=bool(attempt),
                     )
                     raw = await run_local_comfy(client, graph, comfy_url, "output")
-                    cleaned = ensure_transparent_png(raw)
+                    try:
+                        cleaned = await asyncio.to_thread(ensure_transparent_png, raw, single_character=True)
+                    except InvalidCutout as exc:
+                        if not attempt:
+                            continue
+                        raise HTTPException(502, f"Frame {view}: {exc} Bitte erneut generieren.") from exc
                     if palette is None:
                         palette = reference_palette(cleaned)
                     candidate = pixelize_sprite(cleaned, palette)
@@ -816,7 +967,7 @@ async def generate_sprite_images(request):
         raise HTTPException(exc.status_code, exc.detail, headers={
             **(exc.headers or {}), **({"X-Generated-Prompt": quote(optimized, safe="")} if optimized else {}),
         }) from exc
-    except (OSError, ValueError, KeyError, TypeError, httpx.HTTPError) as exc:
+    except (OSError, ValueError, KeyError, TypeError, httpx.HTTPError, cv2.error) as exc:
         raise HTTPException(502, f"Sprite-Generierung fehlgeschlagen: {exc}", headers=(
             {"X-Generated-Prompt": quote(optimized, safe="")} if optimized else {}
         )) from exc
@@ -845,12 +996,11 @@ async def generate_images(request, views, asset_type="character"):
                 view_workflow = copy.deepcopy(workflow)
                 if asset_type == "background":
                     final_prompt = ", ".join(part for part in (
-                        "pixel art, distant wide establishing shot, camera pulled far back, "
-                        "wide 16:9 horizontal game environment, deep perspective, small distant landmarks, "
-                        "horizon in upper half, broad flat level playable ground plane filling bottom third, "
-                        "clear unobstructed center stage, crisp pixel clusters, limited palette",
+                        "(continuous horizontal walking path from left edge to right edge:1.5), "
+                        "path parallel to the lower image border, side-view pixel art",
                         optimized,
-                        "environment only, empty open ground for animation, no people, no characters, no creatures",
+                        "distant wide establishing shot, horizon in upper half, layered scenery behind path, "
+                        "flat unobstructed playable ground plane in bottom third, environment only",
                     ) if part)
                     apply_background_resolution(view_workflow, checkpoint)
                     apply_negative_prompt(view_workflow, request.negative_prompt, BACKGROUND_NEGATIVE_PROMPT)
@@ -870,7 +1020,7 @@ async def generate_images(request, views, asset_type="character"):
                         node.setdefault("inputs", {})["seed"] = seed
                 data = await run_local_comfy(client, view_workflow, comfy_url, output_id)
                 try:
-                    images[view] = normalize_png(data) if asset_type == "background" else extract_single_sprite(data)
+                    images[view] = ensure_horizontal_path(data) if asset_type == "background" else extract_single_sprite(data)
                 except (UnidentifiedImageError, OSError, Image.DecompressionBombError) as exc:
                     raise HTTPException(502, "ComfyUI hat kein gültiges PNG zurückgegeben.") from exc
             return optimized, images

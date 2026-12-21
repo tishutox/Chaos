@@ -9,7 +9,7 @@
   function apply(theme) {
     const dark = theme === "dark";
     root.dataset.theme = dark ? "dark" : "light";
-    if (meta) meta.setAttribute("content", dark ? "#16101a" : "#fdf4f7");
+    if (meta) meta.setAttribute("content", dark ? "#141f29" : "#fff8f1");
     const label = dark ? "Light Mode aktivieren" : "Dark Mode aktivieren";
     toggles.forEach((toggle) => {
       toggle.setAttribute("aria-label", label);

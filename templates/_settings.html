@@ -1,0 +1,43 @@
+<form id="settings-form">
+        <section class="settings-card" aria-labelledby="connection-title">
+          <div class="section-heading"><span class="section-number">01</span><div><h2 id="connection-title">Backend-Verbindung</h2><p>Verbinde deinen Workspace mit der lokalen KI-Pipeline (Ollama + ComfyUI).</p></div></div>
+          <div class="fields">
+            <label for="backend-url">Backend-URL <span>Adresse des Pipeline-Servers</span></label>
+            <input id="backend-url" name="backendUrl" type="url" placeholder="http://localhost:8000" autocomplete="url">
+            <div class="connection-actions">
+              <button class="secondary-button" id="test-connection" type="button">Verbindung testen</button>
+              <span class="connection-status" id="connection-status" role="status" aria-live="polite">Nicht getestet</span>
+            </div>
+            <p class="field-note">Leer verwendet http://localhost:8000. Der Verbindungstest prüft Backend, Ollama und den Sprite-Workflow.</p>
+          </div>
+        </section>
+
+        <section class="settings-card" aria-labelledby="generation-title">
+          <div class="section-heading"><span class="section-number">02</span><div><h2 id="generation-title">2D-Generierung</h2><p>Basis- und Negativ-Prompt werden für jeden Charakter angewendet. Der Hintergrund wird nach der Generierung automatisch entfernt.</p></div></div>
+          <div class="fields">
+            <label for="base-prompt">Basis-Prompt <span>Zusatz für konsistente Assets</span></label>
+            <textarea id="base-prompt" name="basePrompt" rows="3"></textarea>
+            <label for="negative-prompt">Negativ-Prompt <span>Unerwünschte Bildeigenschaften</span></label>
+            <textarea id="negative-prompt" name="negativePrompt" rows="3"></textarea>
+          </div>
+        </section>
+
+<div class="save-row"><p id="save-status" role="status" aria-live="polite"></p><button class="primary-button" type="submit">Einstellungen speichern</button></div>
+      </form>
+
+      <section class="settings-card" aria-labelledby="workspace-title">
+        <div class="section-heading"><span class="section-number">03</span><div><h2 id="workspace-title">Lokale Daten &amp; Workspace</h2><p>Deine Daten bleiben in diesem Browser.</p></div></div>
+        <div class="fields">
+          <label for="storage-usage">Browser-Speicher <span id="storage-text">Wird ermittelt …</span></label>
+          <progress id="storage-usage" max="100" value="0" aria-describedby="storage-note"></progress>
+          <p class="field-note" id="storage-note">Schätzung für die gesamte Website, nicht nur für Assets.</p>
+          <div class="workspace-actions">
+            <button class="secondary-button" id="export-workspace" type="button">Workspace exportieren</button>
+            <button class="secondary-button" id="import-workspace" type="button">Workspace importieren</button>
+            <input id="backup-file" type="file" accept=".json,application/json" hidden>
+            <button class="danger-button" id="clear-assets" type="button">Lokale Assets löschen</button>
+          </div>
+          <p class="field-note">Das Backup enthält gespeicherte Einstellungen und Assets, aber keinen API-Key. Löschen entfernt nur die gespeicherten Assets; Einstellungen bleiben erhalten.</p>
+          <p id="workspace-status" class="action-status" role="status" aria-live="polite"></p>
+        </div>
+      </section>

@@ -1,44 +1,40 @@
-const mobileToggle = document.querySelector(".mobile-toggle");
-const toolbar = document.querySelector(".toolbar");
+"use strict";
+
 const exportButton = document.querySelector(".export-button");
 const exportMenu = document.querySelector(".export-menu");
+const settingsToggle = document.querySelector("#settings-toggle");
+const settingsPopover = document.querySelector("#settings-popover");
 
 function setExportOpen(open) {
   exportButton.setAttribute("aria-expanded", String(open));
   exportMenu.hidden = !open;
 }
-
-function setMobileOpen(open) {
-  mobileToggle.setAttribute("aria-expanded", String(open));
-  mobileToggle.setAttribute("aria-label", open ? "Menü schließen" : "Menü öffnen");
-  toolbar.classList.toggle("is-open", open);
-  if (!open) setExportOpen(false);
+function setSettingsOpen(open) {
+  settingsToggle.setAttribute("aria-expanded", String(open));
+  settingsPopover.hidden = !open;
+  if (open) setExportOpen(false);
 }
-
-mobileToggle.addEventListener("click", () => {
-  setMobileOpen(mobileToggle.getAttribute("aria-expanded") !== "true");
+settingsToggle.addEventListener("click", () => setSettingsOpen(settingsPopover.hidden));
+document.querySelector("#settings-close").addEventListener("click", () => {
+  setSettingsOpen(false);
+  settingsToggle.focus();
 });
-
 exportButton.addEventListener("click", () => {
-  setExportOpen(exportButton.getAttribute("aria-expanded") !== "true");
+  const open = exportMenu.hidden;
+  setSettingsOpen(false);
+  setExportOpen(open);
 });
-
 document.addEventListener("click", (event) => {
+  if (!event.target.closest("#settings-popover, #settings-toggle")) setSettingsOpen(false);
   if (!event.target.closest(".export")) setExportOpen(false);
-  if (!event.target.closest(".topbar")) setMobileOpen(false);
 });
-
 document.addEventListener("keydown", (event) => {
   if (event.key !== "Escape") return;
-  if (!exportMenu.hidden) {
+  if (!settingsPopover.hidden) {
+    setSettingsOpen(false);
+    settingsToggle.focus();
+  } else if (!exportMenu.hidden) {
     setExportOpen(false);
     exportButton.focus();
-  } else if (mobileToggle.getAttribute("aria-expanded") === "true") {
-    setMobileOpen(false);
-    mobileToggle.focus();
   }
-});
-
-window.matchMedia("(min-width: 701px)").addEventListener("change", (event) => {
-  if (event.matches) setMobileOpen(false);
 });

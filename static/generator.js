@@ -27,11 +27,14 @@ const generateAnimationButton = document.querySelector("#generate-animation");
 const animationStatus = document.querySelector("#animation-status");
 const animationOutput = document.querySelector("#animation-output");
 const animationCanvas = document.querySelector("#story-animation");
-const replayAnimationButton = document.querySelector("#replay-animation");
+document.querySelector("#restart-workflow").addEventListener("click", () => {
+  // Reload clears only the in-memory workflow, not saved PNGs or settings.
+  window.location.reload();
+});
 const characterList = document.querySelector("#character-list");
 const charactersPlaceholder = document.querySelector("#characters-placeholder");
 const characters = [];
-const characterRoles = ["Der Held", "Der Sidekick", "Der Schurke", "Der Comic Relief"];
+const characterRoles = ["Abenteurer 1", "Abenteurer 2", "Abenteurer 3", "Abenteurer 4"];
 const characterViews = [["right", "Seitenansicht nach rechts"]];
 const walkFrames = Array.from({ length: 4 }, (_, index) => [`walk_${index + 1}`, `Schritt ${index + 1}`]);
 const characterSpriteViews = [...characterViews, ...walkFrames];
@@ -194,22 +197,28 @@ function updateCharacterFlow() {
   charactersPlaceholder.hidden = characters.length > 0;
   characterForm.hidden = !nextRole && Boolean(backgroundAsset) && !backgroundEditing;
   charactersComplete.hidden = !backgroundAsset;
+  document.querySelector("#scene-placeholder").hidden = Boolean(backgroundAsset);
+  document.querySelector("#party-complete").hidden = !characterForm.hidden;
+  document.querySelectorAll(".party li").forEach((item, i) => {
+    const current = characterRoles[i] === nextRole;
+    const entered = characters.some(c => c.name === characterRoles[i]);
+    item.classList.toggle("entered", entered);
+    item.setAttribute("aria-current", current ? "step" : "false");
+    item.setAttribute("aria-label", characterRoles[i] + (entered ? " angelegt" : current ? " an der Reihe" : ""));
+  });
   if (nextRole) {
-    const roleIndex = characterRoles.indexOf(nextRole);
-    characterStep.textContent = `Charakter ${roleIndex + 1} von ${characterRoles.length}: ${nextRole}`;
-    characterPromptLabel.textContent = `Beschreibung für ${nextRole}`;
-    characterPromptInput.placeholder = "Zum Beispiel: Aussehen, Kleidung und besondere Merkmale";
-    characterFieldNote.textContent = "Die Rollen werden der Reihe nach angelegt: Held, Sidekick, Schurke und Comic Relief.";
-    characterSubmitLabel.textContent = roleIndex === characterRoles.length - 1
-      ? "Letzte Rolle übernehmen und generieren"
-      : "Rolle übernehmen, generieren und weiter";
+    characterStep.textContent = nextRole;
+    characterPromptLabel.textContent = "Wie sieht die Figur aus?";
+    characterPromptInput.placeholder = "Eine Waldläuferin mit kupferrotem Haar, grünem Mantel und einem Bogen …";
+    characterFieldNote.textContent = "Pro Figur entstehen eine Seitenansicht und vier Laufbilder.";
+    characterSubmitLabel.textContent = "Figur schmieden";
     characterPromptInput.disabled = false;
     characterSubmitButton.disabled = false;
   } else if (!backgroundAsset || backgroundEditing) {
     characterStep.textContent = backgroundEditing ? "Hintergrund ändern" : "Letzte Eingabe: Hintergrund";
     characterPromptLabel.textContent = "Beschreibung des Hintergrunds";
     characterPromptInput.placeholder = "Zum Beispiel: pixel-art Waldlichtung mit einer alten Burg im Hintergrund";
-    characterFieldNote.textContent = "Dieser Hintergrund wird für die Animation generiert und hinter die vier Charaktere gelegt.";
+    characterFieldNote.textContent = "Der Hintergrund erhält einen durchgehenden, freien Weg von links nach rechts für deine Abenteurer.";
     characterSubmitLabel.textContent = backgroundGenerating
       ? "Hintergrund wird generiert ..."
       : backgroundEditing ? "Hintergrund neu generieren" : "Hintergrund generieren";
@@ -300,7 +309,7 @@ function drawAnimationBackdrop(context, image) {
   const width = image.naturalWidth * scale;
   const height = image.naturalHeight * scale;
   context.imageSmoothingEnabled = false;
-  context.drawImage(image, (animationCanvas.width - width) / 2, (animationCanvas.height - height) / 2, width, height);
+  context.drawImage(image, (animationCanvas.width - width) / 2, animationCanvas.height - height, width, height);
   const captionShade = context.createLinearGradient(0, 0, 0, 78);
   captionShade.addColorStop(0, "rgba(255,255,255,.88)");
   captionShade.addColorStop(1, "rgba(255,255,255,0)");
@@ -331,9 +340,7 @@ function updateDialogue() {
   const entry = animationSprites?.dialogue[dialogueIndex];
   dialogueSpeaker.textContent = entry?.speaker || "";
   dialogueText.textContent = entry?.text || "";
-  dialogueNext.disabled = dialogueFinished || !entry;
-  dialogueNext.textContent = dialogueIndex === (animationSprites?.dialogue.length ?? 0) - 1
-    ? "Dialog beenden" : "Weiter (Enter / Leertaste)";
+  dialogueNext.textContent = dialogueFinished ? "Dialog beendet." : !entry ? "Dialog wird vorbereitet …" : dialogueIndex === animationSprites.dialogue.length - 1 ? "Leertaste zum Beenden des Dialogs" : "Leertaste für weiter";
 }
 
 function advanceDialogue() {
@@ -341,15 +348,11 @@ function advanceDialogue() {
   if (dialogueIndex < animationSprites.dialogue.length - 1) dialogueIndex += 1;
   else {
     dialogueFinished = true;
-    setCharacterStatus(animationStatus, "Dialog beendet. Die Szene kann erneut abgespielt werden.");
+    setCharacterStatus(animationStatus, "Dialog beendet. Mit „Von vorne“ einen neuen Workflow starten.");
   }
   updateDialogue();
 }
 
-dialogueNext.addEventListener("click", advanceDialogue);
-dialogueNext.addEventListener("keydown", (event) => {
-  if (event.repeat && ["Enter", " "].includes(event.key)) event.preventDefault();
-});
 document.addEventListener("keydown", (event) => {
   if (event.repeat || !["Enter", " "].includes(event.key) || animationOutput.hidden ||
       event.target.closest("input, textarea, select, button, a, [contenteditable]")) return;
@@ -428,7 +431,9 @@ function drawStoryFrame(sprites, time) {
   for (const [index, role] of characterRoles.entries()) {
     const sprite = loopingAnimationFrame(sprites.characters[role], "walk", time);
     const x = travel - 160 - index * 145;
-    drawAnimationSprite(context, sprite, x, 500, 300);
+    const ground = animationCanvas.height * (500 / 540);
+    drawGroundShadow(context, sprite, x, ground, 300);
+    drawAnimationSprite(context, sprite, x, ground, 300);
   }
   const entry = sprites.dialogue[dialogueIndex];
   if (entry && !dialogueFinished) {
@@ -464,7 +469,6 @@ async function generateStoryAnimation() {
   animationFrameId = null;
   animationOutput.hidden = true;
   animationSprites = null;
-  replayAnimationButton.disabled = true;
   dialogueKeywords.disabled = true;
   animationGenerating = true;
   generateAnimationButton.disabled = true;
@@ -497,23 +501,17 @@ async function generateStoryAnimation() {
     animationSprites.dialogue = dialogueResult.lines;
     updateDialogue();
     dialogueNext.focus({ preventScroll: true });
-    setCharacterStatus(animationStatus, "Die Figuren laufen. Dialog mit Enter, Leertaste oder Weiter fortsetzen.");
+    setCharacterStatus(animationStatus, "Die Figuren laufen. Dialog mit der Leertaste fortsetzen.");
   } catch (error) {
     setCharacterStatus(animationStatus, `Animation fehlgeschlagen: ${error.message}`, true);
   } finally {
     animationGenerating = false;
-    replayAnimationButton.disabled = false;
     dialogueKeywords.disabled = false;
     updateAnimationAvailability();
   }
 }
 
 generateAnimationButton.addEventListener("click", () => { void generateStoryAnimation(); });
-replayAnimationButton.addEventListener("click", () => {
-  if (!animationSprites) return;
-  setCharacterStatus(animationStatus, "Die Figuren laufen. Dialog mit Enter, Leertaste oder Weiter fortsetzen.");
-  playStoryAnimation(animationSprites);
-});
 
 function createCharacterCard(character) {
   const card = document.createElement("article");
@@ -808,7 +806,7 @@ characterForm.addEventListener("submit", (event) => {
   if (!prompt) {
     setCharacterStatus(
       characterFormStatus,
-      role ? "Bitte eine Beschreibung für diese Rolle eingeben." : "Bitte eine Beschreibung für den Hintergrund eingeben.",
+      role ? "Bitte eine Beschreibung für diesen Abenteurer eingeben." : "Bitte eine Beschreibung für den Hintergrund eingeben.",
       true
     );
     return;

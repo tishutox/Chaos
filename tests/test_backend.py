@@ -198,6 +198,8 @@ class PipelineTests(unittest.TestCase):
         self.assertIn("distant wide establishing shot", positive)
         self.assertIn("environment only", positive)
         self.assertIn("playable ground plane", positive)
+        self.assertIn("continuous horizontal walking path from left edge to right edge", positive)
+        self.assertIn("path parallel to the lower image border", positive)
         self.assertIn("horizon in upper half", positive)
         self.assertIn("bottom third", positive)
         self.assertNotIn("single character", positive)
@@ -379,6 +381,102 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(result.getpixel((19, 13)), (220, 20, 20, 255))
         self.assertEqual(result.getpixel((18, 26)), (20, 20, 20, 255))
 
+    def test_attached_floor_is_removed_but_boots_and_costume_survive(self):
+        source = Image.new("RGB", (100, 100), "white")
+        draw = ImageDraw.Draw(source)
+        draw.rectangle((40, 10, 59, 55), fill=(180, 90, 40))
+        draw.rectangle((42, 56, 47, 85), fill=(20, 30, 50))
+        draw.rectangle((52, 56, 57, 85), fill=(20, 30, 50))
+        # Floor touches both boots and repeats the torso color.
+        draw.rectangle((8, 85, 91, 92), fill=(180, 90, 40))
+        buffer = io.BytesIO()
+        source.save(buffer, "PNG")
+        result = Image.open(io.BytesIO(backend.ensure_transparent_png(buffer.getvalue())))
+        self.assertEqual(result.size, source.size)
+        self.assertEqual(result.getpixel((20, 88))[3], 0)
+        self.assertEqual(result.getpixel((50, 88))[3], 0)
+        self.assertEqual(result.getpixel((44, 80)), (20, 30, 50, 255))
+        self.assertEqual(result.getpixel((50, 40)), (180, 90, 40, 255))
+
+    def test_colored_studio_backgrounds_are_removed(self):
+        for backdrop in ((140, 100, 200), (230, 215, 180)):
+            with self.subTest(backdrop=backdrop):
+                source = Image.new("RGB", (100, 100), backdrop)
+                draw = ImageDraw.Draw(source)
+                draw.rectangle((38, 15, 62, 85), fill=(35, 15, 70))
+                draw.rectangle((43, 20, 57, 35), fill="white")
+                buffer = io.BytesIO()
+                source.save(buffer, "PNG")
+                result = Image.open(io.BytesIO(backend.ensure_transparent_png(buffer.getvalue())))
+                self.assertEqual(result.getpixel((10, 30))[3], 0)
+                self.assertEqual(result.getpixel((50, 50)), (35, 15, 70, 255))
+                self.assertEqual(result.getpixel((50, 25)), (255, 255, 255, 255))
+
+    def test_path_preserves_cold_night_palette(self):
+        source = Image.new("RGB", (1024, 576), (14, 26, 52))
+        buffer = io.BytesIO()
+        source.save(buffer, "PNG")
+        result = Image.open(io.BytesIO(backend.ensure_horizontal_path(buffer.getvalue())))
+        for x in range(result.width):
+            r, g, b, a = result.getpixel((x, 533))
+            self.assertTrue(r < g < b < 100)
+            self.assertGreater(b, 52)
+            self.assertEqual(a, 255)
+
+    def test_horizontal_path_covers_full_width_from_feet_to_bottom_edge(self):
+        source = Image.new("RGB", (960, 540), (40, 120, 55))
+        ImageDraw.Draw(source).polygon([(450, 200), (480, 200), (800, 539), (620, 539)], fill=(210, 170, 110))
+        buffer = io.BytesIO()
+        source.save(buffer, "PNG")
+        result = Image.open(io.BytesIO(backend.ensure_horizontal_path(buffer.getvalue())))
+        self.assertEqual(result.size, source.size)
+        self.assertEqual(result.getpixel((20, 200))[:3], source.getpixel((20, 200)))
+        path = result.crop((0, 500, result.width, result.height))
+        for r, g, b, a in path.getdata():
+            self.assertGreater(r, g)
+            self.assertGreater(g, b)
+            self.assertEqual(a, 255)
+
+    def test_studio_mask_keeps_armor_opaque_and_background_transparent(self):
+        source = Image.new("RGB", (160, 160), (238, 238, 238))
+        draw = ImageDraw.Draw(source)
+        draw.rectangle((50, 20, 100, 130), fill=(20, 40, 170))
+        draw.rectangle((58, 30, 92, 75), fill=(250, 250, 250))
+        buffer = io.BytesIO()
+        source.save(buffer, "PNG")
+        result = Image.open(io.BytesIO(backend.ensure_transparent_png(buffer.getvalue())))
+        self.assertEqual(result.getpixel((10, 80))[3], 0)
+        self.assertEqual(result.getpixel((75, 50)), (250, 250, 250, 255))
+        self.assertEqual(result.getpixel((75, 100)), (20, 40, 170, 255))
+
+    def test_inset_gray_background_and_leg_gap_survive_pixelization_as_transparent(self):
+        source = Image.new("RGB", (256, 256), "white")
+        draw = ImageDraw.Draw(source)
+        draw.rectangle((1, 1, 254, 254), fill=(165, 170, 170))
+        draw.rectangle((90, 30, 165, 150), fill="navy")
+        draw.rectangle((100, 55, 155, 125), fill=(165, 170, 170))
+        draw.rectangle((90, 150, 110, 230), fill="navy")
+        draw.rectangle((145, 150, 165, 230), fill="navy")
+        draw.rectangle((60, 230, 200, 232), fill="black")
+        buffer = io.BytesIO()
+        source.save(buffer, "PNG")
+        sprite = backend.pixelize_sprite(backend.ensure_transparent_png(buffer.getvalue()))
+        alpha = Image.open(io.BytesIO(sprite)).getchannel("A")
+        self.assertIsNone(alpha.crop((0, 0, 100, 512)).getbbox())
+        self.assertEqual(alpha.crop((200, 120, 310, 240)).getextrema(), (255, 255))
+        self.assertIsNone(alpha.crop((240, 330, 270, 440)).getbbox())
+
+    def test_enclosed_white_costume_is_preserved(self):
+        source = Image.new("RGB", (100, 100), "white")
+        draw = ImageDraw.Draw(source)
+        draw.rectangle((35, 10, 65, 80), fill=(25, 30, 40))
+        draw.rectangle((40, 20, 60, 60), fill="white")
+        buffer = io.BytesIO()
+        source.save(buffer, "PNG")
+        result = Image.open(io.BytesIO(backend.ensure_transparent_png(buffer.getvalue())))
+        self.assertEqual(result.getpixel((0, 0))[3], 0)
+        self.assertEqual(result.getpixel((50, 40)), (255, 255, 255, 255))
+
     def test_transparent_sprite_is_composited_over_white_for_img2img_reference(self):
         sprite = Image.new("RGBA", (4, 4), (0, 0, 0, 0))
         sprite.putpixel((1, 1), (200, 0, 0, 255))
@@ -512,7 +610,8 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(response.status_code, 502)
         self.assertIn("gültiges PNG", response.json()["detail"])
 
-    def test_status_reports_reachable_ollama(self):
+    @patch.object(backend, "model_available", return_value=True)
+    def test_status_reports_reachable_ollama(self, _model_available):
         from sprite_pipeline import MODEL_FILES, load_sprite_workflow
         info = {node["class_type"]: {} for node in load_sprite_workflow().values()}
         for spec in MODEL_FILES.values():

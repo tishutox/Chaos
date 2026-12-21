@@ -1,4 +1,4 @@
-"""Install the three sprite conditioning models and IPAdapter nodes into an existing ComfyUI."""
+"""Install ComfyUI conditioning models, IPAdapter nodes and local sprite segmentation."""
 
 import argparse
 import hashlib
@@ -9,6 +9,7 @@ import time
 import httpx
 
 from sprite_pipeline import IPADAPTER_COMMIT, IPADAPTER_REPO, MODEL_FILES
+from sprite_cutout import MODEL_PATH, MODEL_SHA256
 
 
 def sha256(path):
@@ -32,8 +33,13 @@ def install(root):
     else:
         print(f"Vorhandene Custom-Nodes bleiben erhalten: {target}", flush=True)
     with httpx.Client(timeout=120, follow_redirects=True) as client:
-        for folder, spec in MODEL_FILES.items():
-            destination = root / "models" / folder / spec["name"]
+        downloads = [(MODEL_PATH, {
+            "url": f"https://github.com/danielgatis/rembg/releases/download/v0.0.0/{MODEL_PATH.name}",
+            "sha256": MODEL_SHA256,
+        })]
+        downloads.extend((root / "models" / folder / spec["name"], spec)
+                         for folder, spec in MODEL_FILES.items())
+        for destination, spec in downloads:
             destination.parent.mkdir(parents=True, exist_ok=True)
             if destination.exists():
                 if sha256(destination) != spec["sha256"]:
