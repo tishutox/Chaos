@@ -7,7 +7,7 @@
     <meta name="backend-url" content="{{ backend_url }}">
     <script>try { if (localStorage.getItem("asset-generator.theme") === "dark") document.documentElement.dataset.theme = "dark"; } catch (e) {}</script>
     <title>Story Forge · AssetForge</title>
-    <link rel="icon" type="image/png" href="{{ url_for('static', filename='assetforge-logo.png') }}">
+    <link rel="icon" type="image/png" href="{{ url_for('static', filename='assetforge-favicon.png') }}">
     <link rel="apple-touch-icon" href="{{ url_for('static', filename='assetforge-logo.png') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='forge.css') }}">
@@ -64,18 +64,31 @@
                 <input id="character-name" type="text" maxlength="80" autocomplete="off" placeholder="Abenteurer 1">
               </div>
               <p id="character-field-note" class="field-note">Erstelle Abenteurer 1 bis 4. Aussehen und Persönlichkeit bestimmst du.</p>
-              <button id="character-submit" class="generate-button" type="submit">{{ icon('palette') }} <span id="character-submit-label">Abenteurer generieren und weiter</span> <span aria-hidden="true">→</span></button>
+              <button id="character-submit" class="generate-button" type="submit">{{ icon('anvil') }} <span id="character-submit-label">Abenteurer generieren und weiter</span> <span aria-hidden="true">→</span></button>
               <p id="character-form-status" role="status" aria-live="polite"></p>
             </form>
             <p id="party-complete" hidden>Alle vier Abenteurer und die Kulisse sind angelegt. Weiter geht’s mit dem Dialog.</p>
+            <div id="reference-previews" class="reference-previews" aria-label="Seitenansichten der Abenteurer" hidden></div>
+            <div id="background-result" class="background-result" hidden>
+              <div class="character-card-heading">
+                <h4>Generierter Hintergrund</h4>
+                <button id="background-edit" class="character-remove" type="button">Hintergrund ändern</button>
+              </div>
+              <img id="background-preview" alt="Generierter Pixel-Art-Hintergrund">
+              <details id="background-debug" class="character-debug" hidden>
+                <summary>Ollama-Hintergrundprompt anzeigen (Debug)</summary>
+                <pre id="background-generated-prompt"></pre>
+              </details>
+            </div>
           </div>
         </section>
 
         <section class="editor-panel scene-panel" aria-labelledby="scene-title">
           <div class="panel-heading">{{ icon('palette') }}<h2 id="scene-title">Deine Szene</h2></div>
           <div id="scene-placeholder" class="preview-empty scene-placeholder">
-            <strong>Am Lagerfeuer</strong>
-            <p>Beschreibe vier Abenteurer und ihre Welt.<br>Dann beginnt hier ihr Gespräch.</p>
+            <span id="scene-spinner" class="scene-spinner" aria-hidden="true" hidden></span>
+            <strong>Noch nicht viel los hier...</strong>
+            <p id="scene-progress" role="status">Beschreibe vier Abenteurer und ihre Welt. Dann beginnt hier ihr Gespräch.</p>
           </div>
       <section id="characters-complete" class="animation-section" aria-labelledby="animation-title" hidden>
         <h3 id="animation-title">Animation erstellen</h3>
@@ -108,17 +121,6 @@
               <p>Hier findest du später die Figuren, ihre Laufbilder und den Hintergrund.</p>
             </div>
           </div>
-        <div id="background-result" class="background-result" hidden>
-          <div class="character-card-heading">
-            <h4>Generierter Hintergrund</h4>
-            <button id="background-edit" class="character-remove" type="button">Hintergrund ändern</button>
-          </div>
-          <img id="background-preview" alt="Generierter Pixel-Art-Hintergrund">
-          <details id="background-debug" class="character-debug" hidden>
-            <summary>Ollama-Hintergrundprompt anzeigen (Debug)</summary>
-            <pre id="background-generated-prompt"></pre>
-          </details>
-        </div>
           </div>
 
         </section>

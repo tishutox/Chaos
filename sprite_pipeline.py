@@ -161,22 +161,26 @@ def build_sprite_workflow(template, checkpoint, models, prompt, negative, pose_n
     return graph
 
 
+SPRITE_GRID_SIZE = 128
+SPRITE_PALETTE_SIZE = 96
+
+
 def reference_palette(data):
     """Use only the first character's foreground colors for the entire sprite set."""
     with Image.open(io.BytesIO(data)) as source:
-        small = source.convert("RGBA").resize((64, 64), Image.Resampling.BOX)
+        small = source.convert("RGBA").resize((SPRITE_GRID_SIZE, SPRITE_GRID_SIZE), Image.Resampling.BOX)
     colors = [pixel[:3] for pixel in small.getdata() if pixel[3] >= 128]
     if not colors:
         raise ValueError("Das Referenzsprite ist leer.")
     strip = Image.new("RGB", (len(colors), 1))
     strip.putdata(colors)
-    return strip.quantize(colors=48, dither=Image.Dither.NONE)
+    return strip.quantize(colors=SPRITE_PALETTE_SIZE, dither=Image.Dither.NONE)
 
 
 def pixelize_sprite(data, palette=None):
     """Keep the shared canvas/ground line; never rescale each pose by its bounding box."""
     with Image.open(io.BytesIO(data)) as source:
-        image = source.convert("RGBA").resize((64, 64), Image.Resampling.BOX)
+        image = source.convert("RGBA").resize((SPRITE_GRID_SIZE, SPRITE_GRID_SIZE), Image.Resampling.BOX)
     # Threshold alpha on the small grid to avoid semi-transparent pixel edges.
     image.putalpha(image.getchannel("A").point(lambda a: 255 if a >= 128 else 0))
     if not image.getchannel("A").getbbox():

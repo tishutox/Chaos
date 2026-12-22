@@ -163,6 +163,45 @@ function pngBlobFromBase64(encoded) {
   return new Blob([bytes], { type: "image/png" });
 }
 
+async function readSpriteStream(response, showPreview) {
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  let pending = "";
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) throw new Error("Die Sprite-Generierung wurde unterbrochen.");
+      const lines = (pending + value).split("\n");
+      pending = lines.pop();
+      for (const line of lines) {
+        const event = JSON.parse(line);
+        if (event.preview) showPreview(event.preview);
+        if (event.error) throw new Error(event.error);
+        if (event.result) return event.result;
+      }
+    }
+  } finally {
+    await reader.cancel();
+  }
+}
+
+function showReference(character, encoded) {
+  setReferencePreview(character, pngBlobFromBase64(encoded));
+}
+
+function setReferencePreview(character, blob) {
+  const gallery = document.querySelector("#reference-previews");
+  if (!character.preview) {
+    character.preview = document.createElement("img");
+    gallery.append(character.preview);
+  } else {
+    URL.revokeObjectURL(character.preview.src);
+  }
+  character.preview.alt = character.name;
+  character.preview.title = character.name;
+  character.preview.src = URL.createObjectURL(blob);
+  gallery.hidden = false;
+}
+
 function safeFileName(name, view) {
   const safeName = name.replace(/[<>:"/\\|?*\x00-\x1f]/g, "_") || "charakter";
   return `${safeName}-${view}.png`;
@@ -202,8 +241,17 @@ function updateAnimationAvailability() {
     const character = characterByRole(role);
     return characterSpriteViews.every(([view]) => character.assets?.[view] instanceof Blob);
   });
-  generateAnimationButton.disabled = !allSpritesReady || animationGenerating || backgroundGenerating;
-  if (!allSpritesReady) {
+  const loading = backgroundGenerating || characters.some((character) => character.generating);
+  const ready = allSpritesReady && !loading && !backgroundEditing;
+  charactersComplete.hidden = !ready;
+  document.querySelector("#scene-placeholder").hidden = ready;
+  document.querySelector("#scene-spinner").hidden = !loading;
+  document.querySelector("#scene-progress").textContent = loading
+    ? "Die Sprites und die Kulisse werden vorbereitet …"
+    : "Sobald alle Laufbilder und die Kulisse fertig sind, kannst du den Dialog eingeben.";
+  dialogueKeywords.disabled = !ready || animationGenerating;
+  generateAnimationButton.disabled = !ready || animationGenerating;
+  if (!ready) {
     animationOutput.hidden = true;
     if (animationFrameId !== null) {
       cancelAnimationFrame(animationFrameId);
@@ -235,8 +283,6 @@ function updateCharacterFlow() {
   const nextRole = getNextCharacterRole();
   charactersPlaceholder.hidden = characters.length > 0;
   characterForm.hidden = !nextRole && Boolean(backgroundAsset) && !backgroundEditing;
-  charactersComplete.hidden = !backgroundAsset;
-  document.querySelector("#scene-placeholder").hidden = Boolean(backgroundAsset);
   document.querySelector("#party-complete").hidden = !characterForm.hidden;
   updatePartySteps(nextRole);
   characterNameField.hidden = !nextRole;
@@ -287,6 +333,32 @@ function loadImageFromBlob(blob) {
   });
 }
 
+async function mirrorSprite(blob) {
+  const image = await loadImageFromBlob(blob);
+  const canvas = document.createElement("canvas");
+  canvas.width = image.naturalWidth;
+  canvas.height = image.naturalHeight;
+  const context = canvas.getContext("2d");
+  context.translate(canvas.width, 0);
+  context.scale(-1, 1);
+  context.drawImage(image, 0, 0);
+  return new Promise((resolve, reject) => canvas.toBlob((png) => {
+    if (png) resolve(png);
+    else reject(new Error("Das gespiegelte PNG konnte nicht gespeichert werden."));
+  }, "image/png"));
+}
+
+function showCharacterSprites(card, assets, viewResults) {
+  for (const [view] of characterSpriteViews) {
+    const previousUrl = card.dataset[`${view}PreviewUrl`];
+    if (previousUrl) URL.revokeObjectURL(previousUrl);
+    const url = URL.createObjectURL(assets[view]);
+    card.dataset[`${view}PreviewUrl`] = url;
+    viewResults[view].image.src = url;
+    viewResults[view].download.href = url;
+  }
+}
+
 async function loadAnimationSprite(blob) {
   const image = await loadImageFromBlob(blob);
   const source = document.createElement("canvas");
@@ -325,15 +397,20 @@ async function prepareAnimationSprites() {
 async function prepareAnimationScene() {
   const cast = characterRoles.map(characterByRole);
   const characterAssets = cast.map((character) => character?.assets);
-  if (preparedAnimationScene?.backgroundAsset === backgroundAsset &&
+  const sourceBackground = backgroundAsset;
+  if (preparedAnimationScene?.backgroundAsset === sourceBackground &&
       preparedAnimationScene.characterAssets.every((assets, index) => assets === characterAssets[index])) {
     return preparedAnimationScene;
   }
   const [characters, background] = await Promise.all([
     prepareAnimationSprites(),
-    loadImageFromBlob(backgroundAsset),
+    loadImageFromBlob(sourceBackground),
   ]);
-  preparedAnimationScene = { backgroundAsset, characterAssets, characters, background };
+  if (backgroundAsset !== sourceBackground ||
+      characterRoles.some((role, index) => characterByRole(role)?.assets !== characterAssets[index])) {
+    throw new Error("Die Szene wurde geändert. Starte die Animation erneut.");
+  }
+  preparedAnimationScene = { backgroundAsset: sourceBackground, characterAssets, characters, background };
   return preparedAnimationScene;
 }
 
@@ -459,19 +536,22 @@ function drawStoryFrame(sprites, time) {
   if (!context) throw new Error("Animations-Canvas ist nicht verfügbar.");
   context.clearRect(0, 0, animationCanvas.width, animationCanvas.height);
   drawAnimationBackdrop(context, sprites.background);
-  // Keep the entire group visible for most of each crossing. While the user
-  // reads, the walk loops without advancing or replacing the current dialogue.
-  const travel = (600 + time * 48) % (animationCanvas.width + 720);
+  // Wrap each walker only when its whole sprite is outside the canvas.
+  const spriteHeight = 300;
+  const spacing = animationCanvas.width * .15;
+  const firstPosition = animationCanvas.width * .10 + (characterRoles.length - 1) * spacing;
+  const margin = spriteHeight / 2;
+  const loopWidth = animationCanvas.width + 2 * margin;
+  const walkerX = (index) => (firstPosition + margin - index * spacing + time * 48) % loopWidth - margin;
   const ground = animationCanvas.height * (500 / 540);
   for (const [index, role] of characterRoles.entries()) {
     const sprite = loopingAnimationFrame(sprites.characters[role], "walk", time);
-    const x = travel - 160 - index * 145;
-    drawAnimationSprite(context, sprite, x, ground, 300);
+    drawAnimationSprite(context, sprite, walkerX(index), ground, spriteHeight);
   }
   const entry = sprites.dialogue[dialogueIndex];
   if (entry && !dialogueFinished) {
     const speakerIndex = characterRoles.indexOf(entry.character.role);
-    drawSpeechBubble(context, entry, travel - 160 - speakerIndex * 145);
+    drawSpeechBubble(context, entry, walkerX(speakerIndex));
   }
 }
 
@@ -481,18 +561,24 @@ function playStoryAnimation(sprites) {
   dialogueFinished = false;
   animationOutput.hidden = false;
   updateDialogue();
+  animationCanvas.scrollIntoView({ block: "nearest", inline: "nearest" });
   dialogueNext.focus({ preventScroll: true });
-  const startedAt = performance.now();
+  let lastFrameAt = performance.now();
+  let elapsed = 0;
   // Paint immediately, including on the very first playback.
   drawStoryFrame(sprites, 0);
   const render = (now) => {
-    drawStoryFrame(sprites, (now - startedAt) / 1000);
+    // A hidden or throttled tab must not skip ahead when rendering resumes.
+    elapsed += Math.max(0, Math.min(now - lastFrameAt, 100)) / 1000;
+    lastFrameAt = now;
+    drawStoryFrame(sprites, elapsed);
     animationFrameId = requestAnimationFrame(render);
   };
   animationFrameId = requestAnimationFrame(render);
 }
 
 async function generateStoryAnimation() {
+  if (generateAnimationButton.disabled) return;
   if (!dialogueKeywords.value.trim()) {
     setCharacterStatus(animationStatus, "Bitte zuerst Stichwörter für den Dialog eingeben.", true);
     dialogueKeywords.focus();
@@ -539,6 +625,7 @@ async function generateStoryAnimation() {
     setCharacterStatus(animationStatus, "Die Figuren laufen bereits. Ollama erstellt noch den Dialog …");
     const dialogueResult = await dialogueRequest;
     if (dialogueResult.error) throw dialogueResult.error;
+    if (!animationSprites) return;
     // Add the dialogue to the running scene without restarting its clock.
     animationSprites.dialogue = dialogueResult.lines;
     updateDialogue();
@@ -548,7 +635,6 @@ async function generateStoryAnimation() {
     setCharacterStatus(animationStatus, `Animation fehlgeschlagen: ${error.message}`, true);
   } finally {
     animationGenerating = false;
-    dialogueKeywords.disabled = false;
     updateAnimationAvailability();
   }
 }
@@ -575,6 +661,12 @@ function createCharacterCard(character) {
   removeButton.type = "button";
   removeButton.textContent = "Aus Liste entfernen";
   removeButton.addEventListener("click", () => {
+    if (character.preview) {
+      URL.revokeObjectURL(character.preview.src);
+      character.preview.remove();
+      const gallery = document.querySelector("#reference-previews");
+      gallery.hidden = !gallery.childElementCount;
+    }
     for (const [view] of characterSpriteViews) {
       const previewUrl = card.dataset[`${view}PreviewUrl`];
       if (previewUrl) URL.revokeObjectURL(previewUrl);
@@ -626,6 +718,11 @@ function createCharacterCard(character) {
   const result = document.createElement("div");
   result.className = "character-result";
   result.hidden = true;
+  const mirrorButton = document.createElement("button");
+  mirrorButton.type = "button";
+  mirrorButton.className = "character-remove";
+  mirrorButton.textContent = "Blickrichtung spiegeln";
+  mirrorButton.title = "Seitenansicht und alle Laufbilder horizontal spiegeln";
   const viewResults = {};
   for (const [view, label] of characterViews) {
     const viewPanel = document.createElement("div");
@@ -671,6 +768,7 @@ function createCharacterCard(character) {
   }
 
   function displayName() {
+    if (character.preview) character.preview.alt = character.preview.title = character.name;
     nameInput.value = character.name;
     card.setAttribute("aria-label", character.name);
     for (const [view, label] of characterSpriteViews) {
@@ -679,6 +777,45 @@ function createCharacterCard(character) {
     }
   }
   displayName();
+  mirrorButton.addEventListener("click", async () => {
+    if (!character.assets || character.generating || animationGenerating) return;
+    mirrorButton.disabled = true;
+    generateButton.disabled = true;
+    removeButton.disabled = true;
+    promptInput.disabled = true;
+    try {
+      const mirrored = Object.fromEntries(await Promise.all(characterSpriteViews.map(async ([view]) => [
+        view, await mirrorSprite(character.assets[view]),
+      ])));
+      // Update stored PNGs before swapping out the visible set.
+      if (card.dataset.rightAssetId) {
+        await writeAssets((store) => {
+          for (const [view] of characterSpriteViews) {
+            const read = store.get(card.dataset[`${view}AssetId`]);
+            read.onsuccess = () => {
+              const asset = read.result;
+              if (asset?.characterId === character.id) store.put({ ...asset, data: mirrored[view] });
+            };
+          }
+        });
+      }
+      character.assets = mirrored;
+      setReferencePreview(character, mirrored.right);
+      showCharacterSprites(card, mirrored, viewResults);
+      if (animationSprites) {
+        animationSprites.characters[character.role] = Object.fromEntries(
+          await Promise.all(walkFrames.map(async ([view]) => [view, await loadAnimationSprite(mirrored[view])])));
+      }
+      setCharacterStatus(status, "Blickrichtung der Seitenansicht und Laufbilder gespiegelt.");
+    } catch (error) {
+      setCharacterStatus(status, error.message, true);
+    } finally {
+      mirrorButton.disabled = false;
+      generateButton.disabled = false;
+      removeButton.disabled = false;
+      promptInput.disabled = false;
+    }
+  });
   nameInput.addEventListener("keydown", (event) => {
     if (event.isComposing) return;
     if (event.key === "Escape") nameInput.value = character.name;
@@ -704,6 +841,7 @@ function createCharacterCard(character) {
     generatedPrompt, result, sequenceResults, viewResults
   );
   generateButton.addEventListener("click", () => { void generate(); });
+  result.append(mirrorButton);
   card.append(heading, promptLabel, promptInput, generateButton, status, promptDebug, result, sequenceResults);
   return { card, generate };
 }
@@ -719,6 +857,7 @@ async function generateCharacter(
   }
   character.prompt = prompt;
   character.assets = null;
+  character.generating = true;
   promptInput.disabled = true;
   button.disabled = true;
   removeButton.disabled = true;
@@ -729,7 +868,7 @@ async function generateCharacter(
   generatedPrompt.textContent = "";
   try {
     const { settings, backendUrl } = getGenerationSettings();
-    const response = await fetch(`${backendUrl}/generate-turnaround`, {
+    const response = await fetch(`${backendUrl}/generate-turnaround-stream`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       credentials: "omit",
@@ -753,7 +892,7 @@ async function generateCharacter(
       }
       throw new Error(detail);
     }
-    const turnaround = await response.json();
+    const turnaround = await readSpriteStream(response, (preview) => showReference(character, preview));
     if (!Array.isArray(turnaround.walk_frames) || turnaround.walk_frames.length !== walkFrames.length) {
       throw new Error("ComfyUI hat nicht alle vier Laufbilder zurückgegeben.");
     }
@@ -771,14 +910,7 @@ async function generateCharacter(
       generatedPrompt.textContent = turnaround.ollama_prompt;
       promptDebug.hidden = false;
     }
-    for (const [view] of characterSpriteViews) {
-      const previousUrl = card.dataset[`${view}PreviewUrl`];
-      if (previousUrl) URL.revokeObjectURL(previousUrl);
-      const previewUrl = URL.createObjectURL(assets[view]);
-      card.dataset[`${view}PreviewUrl`] = previewUrl;
-      viewResults[view].image.src = previewUrl;
-      viewResults[view].download.href = previewUrl;
-    }
+    showCharacterSprites(card, assets, viewResults);
     result.hidden = false;
     sequenceResults.hidden = false;
     try {
@@ -802,6 +934,7 @@ async function generateCharacter(
   } catch (error) {
     setCharacterStatus(status, `Fehler: ${error.message}`, true);
   } finally {
+    character.generating = false;
     promptInput.disabled = false;
     button.disabled = false;
     removeButton.disabled = false;

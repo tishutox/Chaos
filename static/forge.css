@@ -48,6 +48,37 @@
 .character-step { font-size:20px; font-weight:800; color:var(--text); }
 #character-prompt { min-height:138px; }
 #party-complete { margin:0; font-size:14px; line-height:1.6; }
+.reference-previews { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:8px; margin-top:16px; }
+.reference-previews img { width:100%; aspect-ratio:1; object-fit:contain; background:var(--surface-3); image-rendering:pixelated; }
+.generator-panel .background-result { margin:var(--space-group) 0 0; }
+.generator-panel .background-result img { aspect-ratio:16/9; object-fit:contain; }
+.scene-spinner {
+  display:block;
+  width:min(340px,100%);
+  height:20px;
+  flex:none;
+  margin-bottom:var(--space-tight);
+  overflow:hidden;
+  border:2px solid #ffe4bb;
+  border-radius:5px;
+  background:#101e29;
+  box-shadow:0 0 0 3px #101e29, 0 0 20px #fd9e3366;
+}
+.scene-spinner::before {
+  content:"";
+  display:block;
+  width:40%;
+  height:100%;
+  background:linear-gradient(90deg, var(--accent), #ffe4bb, var(--accent));
+  animation:scene-loading 1.4s linear infinite;
+}
+@keyframes scene-loading {
+  from { transform:translateX(-100%); }
+  to { transform:translateX(250%); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .scene-spinner::before { animation-duration:3s; }
+}
 .generate-button, .settings-page .primary-button { background:var(--accent); color:#402312; border:1px solid var(--accent-edge); box-shadow:inset 0 2px var(--accent-soft),0 3px var(--accent-shadow); }
 .generate-button:active:not(:disabled) { transform:translateY(2px); box-shadow:none; }
 .scene-panel { min-height:0; background:#142a39; border:3px solid #172e3c; box-shadow:0 4px #0e202e,0 15px 32px #10243124; }

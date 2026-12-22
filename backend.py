@@ -16,12 +16,12 @@ from urllib.parse import quote
 import httpx
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 import cv2
 import numpy as np
 from PIL import Image, UnidentifiedImageError
 from pydantic import BaseModel, Field
-from sprite_cutout import InvalidCutout, character_mask, model_available, validate_silhouette
+from sprite_cutout import InvalidCutout, character_mask, has_cyan_costume, model_available, validate_silhouette
 from sprite_pipeline import (
     build_sprite_workflow, load_sprite_workflow, near_duplicate,
     pixelize_sprite, reference_palette, render_pose, sprite_dependencies,
@@ -294,7 +294,7 @@ def studio_mask(rgb):
     return closed
 
 
-def ensure_transparent_png(data, *, single_character=False):
+def ensure_transparent_png(data, *, single_character=False, remove_cyan_ghost=False):
     """Segment generated poses before palette selection and pixelization."""
     with Image.open(io.BytesIO(data)) as source:
         rgba = np.array(source.convert("RGBA"))
@@ -302,7 +302,8 @@ def ensure_transparent_png(data, *, single_character=False):
     alpha = rgba[:, :, 3].copy()
     if single_character:
         # Never color-key an existing cutout: the costume itself may be white.
-        mask = character_mask(rgb) if alpha.all() else (alpha > 0).astype(np.uint8)
+        mask = (character_mask(rgb, remove_cyan_ghost=remove_cyan_ghost)
+                if alpha.all() else (alpha > 0).astype(np.uint8))
         validate_silhouette(mask)
         alpha = mask * 255
     else:
@@ -820,8 +821,12 @@ async def generate_pair(request: GenerateRequest):
 @app.post("/generate-turnaround")
 async def generate_turnaround(request: GenerateRequest):
     optimized, images = await generate_sprite_images(request)
-    return JSONResponse(
-        {
+    return JSONResponse(turnaround_payload(optimized, images),
+                        headers={"X-Generated-Prompt": quote(optimized, safe="")})
+
+
+def turnaround_payload(optimized, images):
+    return {
             "ollama_prompt": optimized,
             **{
                 view: base64.b64encode(images[view]).decode("ascii")
@@ -831,9 +836,35 @@ async def generate_turnaround(request: GenerateRequest):
                 base64.b64encode(images[f"walk_{index}"]).decode("ascii")
                 for index in range(1, 5)
             ],
-        },
-        headers={"X-Generated-Prompt": quote(optimized, safe="")},
-    )
+    }
+
+
+@app.post("/generate-turnaround-stream")
+async def generate_turnaround_stream(request: GenerateRequest):
+    async def stream():
+        events = asyncio.Queue()
+
+        async def generate():
+            try:
+                optimized, images = await generate_sprite_images(
+                    request, on_reference=lambda png: events.put_nowait(
+                        {"preview": base64.b64encode(png).decode("ascii")}))
+                events.put_nowait({"result": turnaround_payload(optimized, images)})
+            except HTTPException as exc:
+                events.put_nowait({"error": exc.detail})
+            finally:
+                events.put_nowait(None)
+
+        task = asyncio.create_task(generate())
+        try:
+            while (event := await events.get()) is not None:
+                yield json.dumps(event) + "\n"
+            await task
+        finally:
+            if not task.done():
+                task.cancel()
+
+    return StreamingResponse(stream(), media_type="application/x-ndjson")
 
 
 @app.post("/generate-background")
@@ -877,8 +908,9 @@ async def generate_dialogue(request: DialogueRequest):
                 "model": get_ollama_model(), "stream": False, "keep_alive": 0, "format": schema,
                 "messages": [{"role": "system", "content":
                     "Schreibe einen zusammenhängenden deutschen Dialog mit 4 bis 16 kurzen Sätzen. "
-                    "Die Figuren gehen gemeinsam nach rechts. Nutze die Stichwörter als Handlung "
-                    "und die Figurenbeschreibungen als Kontext. Jeder Eintrag ist genau eine "
+                    "Nutze die Stichwörter als Handlung und die Figurenbeschreibungen als Kontext. "
+                    "Vermeide Metakommentare zur Animation oder zur Bewegungsrichtung. "
+                    "Jeder Eintrag ist genau eine "
                     "Sprecherzeile, maximal 180 Zeichen. Alle Figuren sollen zu Wort kommen. "
                     "Antworte ausschließlich im vorgegebenen JSON-Format."},
                     {"role": "user", "content": json.dumps(request.model_dump(), ensure_ascii=False)}]})
@@ -895,7 +927,7 @@ async def generate_dialogue(request: DialogueRequest):
         raise HTTPException(502, f"Ollama-Dialog konnte nicht erstellt werden: {exc}") from exc
 
 
-async def generate_sprite_images(request):
+async def generate_sprite_images(request, on_reference=None):
     """One design prompt and raw reference, then independent pose-controlled frames."""
     if not request.prompt.strip():
         raise HTTPException(422, "Bitte eine Asset-Idee eingeben.")
@@ -917,18 +949,19 @@ async def generate_sprite_images(request):
             negative = ", ".join(filter(None, (
                 "blurry, photo, 3d render, cropped, text, watermark, extra limbs, missing limbs",
                 "(detailed background:1.5), forest scenery, trees, buildings, landscape, floor line",
+                "colored silhouette behind character, colored cast shadow, ghost figure",
                 CHARACTER_NEGATIVE_PROMPT, request.negative_prompt.strip(),
             )))
             seed = random.randint(0, 2**63 - 2)
             images, reference_name, palette = {}, None, None
+            remove_cyan_ghost = False
             for view, pose_prompt in build_character_views().items():
                 pose_name = await upload_comfy_reference(client, render_pose(view), comfy_url)
-                is_animation = view.startswith(("idle_", "walk_", "combat_"))
                 active_reference = reference_name
                 # Put the pose before long style text; keep the exact identity description
                 # in every frame. The adapter receives the original 1024px image.
                 positive = ", ".join(filter(None, (
-                    "(single right-facing side profile:1.5)" if is_animation else "",
+                    "(strict right-facing side profile:1.6), nose pointing toward the right edge",
                     pose_prompt, "pixel art, full body, solo character, (plain white backdrop:1.5)", optimized,
                     "same costume, same colors, same equipment, fixed camera distance",
                     sanitize_character_base_prompt(request.base_prompt),
@@ -937,12 +970,16 @@ async def generate_sprite_images(request):
                 for attempt in range(2):
                     graph = build_sprite_workflow(
                         template, checkpoint, models, positive,
-                        negative + ", front view, facing viewer", pose_name,
+                        negative + ", (left-facing profile:1.6), (looking left:1.4), "
+                        "facing away, front view, facing viewer", pose_name,
                         active_reference, seed + attempt, retry=bool(attempt),
                     )
                     raw = await run_local_comfy(client, graph, comfy_url, "output")
                     try:
-                        cleaned = await asyncio.to_thread(ensure_transparent_png, raw, single_character=True)
+                        cleaned = await asyncio.to_thread(
+                            ensure_transparent_png, raw, single_character=True,
+                            remove_cyan_ghost=remove_cyan_ghost,
+                        )
                     except InvalidCutout as exc:
                         if not attempt:
                             continue
@@ -961,6 +998,11 @@ async def generate_sprite_images(request):
                                             "Die Sequenz wurde nicht als erfolgreiche Animation übernommen. Bitte erneut generieren.")
                 images[view] = candidate
                 if reference_name is None:
+                    with Image.open(io.BytesIO(cleaned)) as reference:
+                        rgba = np.asarray(reference.convert("RGBA"))
+                    remove_cyan_ghost = not has_cyan_costume(rgba[:, :, :3], rgba[:, :, 3] > 0)
+                    if on_reference:
+                        on_reference(candidate)
                     reference_name = await upload_comfy_reference(client, make_white_reference(cleaned), comfy_url)
             return optimized, images
     except HTTPException as exc:

@@ -93,6 +93,80 @@ class SpritePipelineTests(unittest.TestCase):
 
 
 class CutoutTests(unittest.TestCase):
+    def test_white_coat_connected_to_gap_by_open_hem_keeps_only_the_coat(self):
+        rgb = np.full((256, 256, 3), 238, np.uint8)
+        rgb[25:215, 83:173] = 45
+        rgb[126:215, 91:165] = 238
+        rgb[126:215, 127:132] = 45  # seam ends where the coat opens
+        rgb[215:237, 80:102] = rgb[215:237, 154:176] = 45
+        rgb[237:240, 80:176] = 45
+        with patch.object(sprite_cutout, "_predict", return_value=(rgb[:, :, 0] == 45).astype(np.float32)):
+            mask = sprite_cutout.character_mask(rgb)
+        self.assertTrue(mask[130:212, 87:168].all())
+        self.assertFalse(mask[218:240, 107:149].any())
+
+    def test_colored_ground_strip_is_removed_even_directly_under_boot(self):
+        rgb = np.full((256, 256, 3), 238, np.uint8)
+        rgb[26:227, 110:136] = (96, 42, 18)
+        rgb[221:227, 136:147] = (96, 42, 18)
+        rgb[227:235, 82:169] = (12, 144, 244)
+        rgb[231:235, 79:177] = (5, 68, 160)
+        with patch.object(sprite_cutout, "_predict", return_value=(rgb[:, :, 0] < 200).astype(np.float32)):
+            mask = sprite_cutout.character_mask(rgb)
+        self.assertTrue(mask[223:227, 111:146].all())
+        self.assertFalse(mask[227:].any())
+
+    def test_enclosed_background_in_bow_and_between_boots_stays_clear(self):
+        source = Image.new("RGB", (256, 256), (238, 237, 238))
+        draw = ImageDraw.Draw(source)
+        draw.rectangle((106, 20, 144, 145), fill="navy")
+        draw.rectangle((112, 62, 132, 125), fill=(238, 237, 238))  # white sleeve
+        draw.polygon([(123, 132), (65, 230), (86, 230), (127, 160),
+                      (171, 230), (193, 230), (135, 132)], fill="navy")
+        draw.line((49, 231, 205, 231), fill="blue", width=3)
+        draw.line((144, 111, 178, 111), fill="navy", width=8)
+        draw.polygon([(145, 105), (188, 42), (198, 83), (178, 112)],
+                     fill=(253, 251, 253), outline="navy", width=4)
+        rgb = np.asarray(source)
+        with patch.object(sprite_cutout, "_predict", return_value=(rgb[:, :, 0] < 100).astype(np.float32)):
+            mask = sprite_cutout.character_mask(rgb)
+        self.assertTrue(mask[66:120, 115:130].all())
+        self.assertTrue(mask[80, 194])
+        self.assertFalse(mask[79:95, 169:182].any())
+        self.assertFalse(mask[190:235, 113:142].any())
+
+    def test_blank_side_panel_and_staff_gap_are_not_white_clothing(self):
+        rgb = np.full((256, 256, 3), 238, np.uint8)
+        rgb[20:233, 117:145] = 40
+        rgb[38:194, 66:117] = 40
+        rgb[42:190, 70:117] = 238  # same flat background inside a stray outline
+        rgb[140:215, 121:141] = 238  # white leggings
+        rgb[35:226, 168:173] = 40
+        rgb[45:50, 145:168] = rgb[115:125, 145:168] = 40
+        with patch.object(sprite_cutout, "_predict", return_value=(rgb[:, :, 0] == 40).astype(np.float32)):
+            mask = sprite_cutout.character_mask(rgb)
+        self.assertFalse(mask[60:170, 80:110].any())
+        self.assertFalse(mask[56:110, 150:162].any())
+        self.assertTrue(mask[141:212, 122:140].all())
+        self.assertTrue(mask[40:220, 170].all())
+
+    def test_pale_cape_is_retained_and_unreferenced_cyan_ghost_can_be_removed(self):
+        source = np.full((256, 256, 3), 242, np.uint8)
+        source[25:226, 109:146] = (32, 54, 80)
+        source[95:202, 58:109] = (80, 115, 163)
+        source[99:198, 62:109] = (235, 236, 248)
+        source[48:184, 146:175] = (25, 255, 255)
+        score = np.zeros((256, 256), np.float32)
+        score[25:226, 109:146] = 1
+        score[48:184, 146:175] = 1
+        with patch.object(sprite_cutout, "_predict", return_value=score):
+            mask = sprite_cutout.character_mask(source, remove_cyan_ghost=True)
+            original = sprite_cutout.character_mask(source)
+        self.assertTrue(mask[110:190, 65:103].all())
+        self.assertFalse(mask[50:182, 146:175].any())
+        self.assertTrue(original[50:182, 147:174].all())
+        self.assertFalse(mask[:, :50].any())
+
     def test_missing_colored_seam_is_recovered_only_near_the_character(self):
         source = np.full((256, 256, 3), 240, np.uint8)
         source[24:220, 94:162] = (40, 20, 90)
@@ -199,12 +273,19 @@ class SpriteEndpointTests(unittest.TestCase):
             return httpx.Response(200, content=sprite_image(0 if self.duplicate else len(self.graphs)))
         raise AssertionError(path)
 
-    def generate(self):
+    def generate(self, endpoint="/generate-turnaround"):
         original_client = httpx.AsyncClient
         with patch.object(backend.httpx, "AsyncClient", side_effect=lambda **kwargs: original_client(
             transport=httpx.MockTransport(self.handler), **kwargs
         )), patch.dict("os.environ", {"COMFY_CHECKPOINT": ""}):
-            return self.client.post("/generate-turnaround", json={"prompt": "Ritter", "base_prompt": "transparent background"})
+            return self.client.post(endpoint, json={"prompt": "Ritter", "base_prompt": "transparent background"})
+
+    def test_stream_sends_reference_before_completed_walk_cycle(self):
+        response = self.generate("/generate-turnaround-stream")
+        self.assertEqual(response.status_code, 200)
+        preview, completed = map(json.loads, response.text.splitlines())
+        self.assertEqual(preview["preview"], completed["result"]["right"])
+        self.assertEqual(len(completed["result"]["walk_frames"]), 4)
 
     def test_five_sprites_use_one_side_reference_with_individual_poses(self):
         result = self.generate()
