@@ -68,7 +68,7 @@ def _studio_fabric(contrast, labels, stats, centers, above_floor):
     central = np.abs(centers[:, 0] - w/2) < .08*w
     body = central & (top < .7*h)
     # Folds often form long winding slivers, unlike a flat blank side panel.
-    folds = (area < .36 * width * height) & (height > .12*h)
+    folds = (area < .40 * width * height) & (height > .12*h)
     # Keep subtly colored fabric even when its luminance matches the studio.
     tint = np.bincount(labels[contrast > 5], minlength=len(stats))
     tinted = (tint > .85 * area) & (centers[:, 0] < .6*w)
@@ -81,6 +81,43 @@ def _studio_fabric(contrast, labels, stats, centers, above_floor):
     boots = (top >= .68*h) | ((top >= .56*h) & (width > .1*w))
     holes[floor_gap & (top + height > .89*h) & boots] = False
     return holes | folds | tinted
+
+
+def _clear_studio_residue(mask, contrast, score, rgb, backdrop):
+    """Reopen background gaps after outline repair, before palette sampling."""
+    radius = max(1, min(mask.shape) // 180)
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2*radius+1, 2*radius+1))
+    # Trace the actual studio color, not the dilated silhouette. Break hairline
+    # connections first so a tiny seam cannot expose an entire white garment.
+    studio = cv2.morphologyEx((contrast <= 17).astype(np.uint8), cv2.MORPH_OPEN, kernel)
+    # A one-pixel strip between sole and shadow disappears under median blur.
+    # Restore only long horizontal runs of the original backdrop at foot level.
+    h, w = mask.shape
+    bottom = slice(int(.88*h), h)
+    raw = np.abs(rgb[bottom].astype(np.int16) - backdrop).max(axis=2)
+    studio[bottom] |= cv2.morphologyEx((raw <= 22).astype(np.uint8), cv2.MORPH_OPEN,
+                                       np.ones((1, 2*(w//6)+1), np.uint8))
+    count, regions, stats, _ = cv2.connectedComponentsWithStats(studio, connectivity=4)
+    exposed = np.bincount(regions[mask == 0], minlength=count)
+    # Require substantial visible background: the opening below a long coat
+    # can share a color component with the coat itself.
+    outside = exposed > stats[:, cv2.CC_STAT_AREA] / 3
+    outside[0] = False
+    mask[outside[regions]] = 0
+    # Touching horns can enclose studio color above the face. Keep light hats
+    # if the model supports them or adjacent highlights share their color.
+    head = (stats[:, cv2.CC_STAT_TOP] + stats[:, cv2.CC_STAT_HEIGHT]) < .2*h
+    for label in np.flatnonzero(head & ~outside & (stats[:, cv2.CC_STAT_AREA] > .001*h*w)):
+        x, y, width, height, area = stats[label]
+        box = np.s_[y:y+height+h//10, max(0, x-w//20):x+width+w//20]
+        patch = regions[box] == label
+        nearby = (mask[box] != 0) & (contrast[box] <= 22) & ~patch
+        if score[box][patch].mean() < .05 and nearby.sum() < .2*area:
+            mask[box][patch] = 0
+
+    # Catch tinted edge pixels that would otherwise be averaged into the sprite.
+    edge = cv2.dilate(1 - mask, kernel)
+    mask[(edge != 0) & (contrast <= 30) & (score < .65)] = 0
 
 
 def _stride_opening(mask):
@@ -208,6 +245,8 @@ def character_mask(rgb, *, remove_cyan_ghost=False):
     _trim_floor(rgb, mask, flat, foot, depth)
     if remove_cyan_ghost:
         mask[_cyan_ghost(rgb)] = 0
+    if uniform_backdrop:
+        _clear_studio_residue(mask, contrast, score, rgb, backdrop)
 
     # Discard small detached scene fragments, keeping separate weapons/staves.
     _, labels, stats, _ = cv2.connectedComponentsWithStats(mask)

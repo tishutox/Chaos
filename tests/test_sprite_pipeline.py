@@ -93,6 +93,50 @@ class SpritePipelineTests(unittest.TestCase):
 
 
 class CutoutTests(unittest.TestCase):
+    def test_isolated_studio_patch_above_head_is_not_filled_as_clothing(self):
+        rgb = np.full((256, 256, 3), 238, np.uint8)
+        rgb[38:224, 110:146] = (24, 96, 42)
+        rgb[20:40, 116:140] = 60
+        rgb[23:38, 119:137] = 238  # enclosed space between touching horns
+        scores = (rgb[:, :, 0] < 100).astype(np.float32)
+        with patch.object(sprite_cutout, "_predict", return_value=scores):
+            mask = sprite_cutout.character_mask(rgb)
+        self.assertFalse(mask[25:36, 121:135].any())
+        self.assertTrue(mask[21:40, 117].all())
+
+    def test_white_strip_below_boot_does_not_glue_shadow_to_sole(self):
+        rgb = np.full((256, 256, 3), 238, np.uint8)
+        rgb[24:230, 103:143] = 45
+        rgb[230:234, 103:157] = 45
+        rgb[236:240, 100:158] = 120
+        scores = np.zeros(rgb.shape[:2], np.float32)
+        scores[24:230, 103:143] = 1
+        scores[230:240, 103:157] = 1
+        with patch.object(sprite_cutout, "_predict", return_value=scores):
+            mask = sprite_cutout.character_mask(rgb)
+        self.assertTrue(mask[232, 104:156].all())
+        self.assertFalse(mask[234:].any())
+
+    def test_white_fringe_and_partially_masked_staff_gap_do_not_reach_png(self):
+        source = np.full((256, 256, 3), 238, np.uint8)
+        source[24:230, 92:145] = (28, 54, 92)
+        source[62:204, 106:139] = 238  # same white inside the outlined coat
+        source[36:230, 160:165] = (84, 36, 12)
+        source[110:120, 145:160] = source[224:230, 145:160] = 28
+        scores = (source[:, :, 0] < 100).astype(np.float32)
+        scores[120:163, 145:160] = .9  # only part of the gap was detected
+        scores[42:206, 89:92] = .5  # fringe along the back
+        raw = io.BytesIO()
+        Image.fromarray(source).save(raw, "PNG")
+        with patch.object(sprite_cutout, "_predict", return_value=scores):
+            png = backend.ensure_transparent_png(raw.getvalue(), single_character=True)
+        with Image.open(io.BytesIO(pixelize_sprite(png))) as result:
+            alpha = result.getchannel("A")
+            self.assertIsNone(alpha.crop((296, 248, 316, 440)).getbbox())
+            self.assertIsNone(alpha.crop((0, 100, 184, 400)).getbbox())
+            self.assertEqual(alpha.crop((216, 128, 274, 400)).getextrema(), (255, 255))
+            self.assertEqual(alpha.getpixel((324, 302)), 255)
+
     def test_white_coat_connected_to_gap_by_open_hem_keeps_only_the_coat(self):
         rgb = np.full((256, 256, 3), 238, np.uint8)
         rgb[25:215, 83:173] = 45
